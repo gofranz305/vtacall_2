@@ -50,6 +50,7 @@ let state = {
   notifications: [],
   announcements: [],
   adminUsers: [],
+  adminResetTickets: [],
   securityData: null,
   backups: [],
   systemSettings: null,
@@ -464,13 +465,14 @@ function updateAuthUI(isLoggedIn) {
     if (sideEmailEl) sideEmailEl.textContent = state.currentUser.email || '';
     if (sideRoleEl) sideRoleEl.textContent = roleLabel;
 
-    // Task 5: Show profile picture in navbar & left sidebar if set, otherwise show initials
+    // Task 5: Show profile picture in navbar & left sidebar if valid, otherwise show initials
     if (avatarEl) {
-      if (state.currentUser.profilePicture) {
-        avatarEl.innerHTML = `<img src="${state.currentUser.profilePicture}" alt="Avatar" class="w-full h-full object-cover rounded-full">`;
+      const safeNavImg = buildSafeProfileImg(state.currentUser.profilePicture, 'w-full h-full object-cover rounded-full', 'Avatar');
+      if (safeNavImg) {
+        avatarEl.textContent = '';
+        avatarEl.appendChild(safeNavImg);
         avatarEl.className = 'w-6 h-6 rounded-full overflow-hidden flex-shrink-0 border border-white/30';
       } else {
-        avatarEl.innerHTML = '';
         avatarEl.textContent = (state.currentUser.name || 'U').charAt(0).toUpperCase();
         avatarEl.className = role === 'requester'
           ? 'w-6 h-6 rounded-full bg-amber-500 text-slate-950 font-bold flex items-center justify-center text-[10px]'
@@ -481,11 +483,12 @@ function updateAuthUI(isLoggedIn) {
     }
 
     if (sideAvatarEl) {
-      if (state.currentUser.profilePicture) {
-        sideAvatarEl.innerHTML = `<img src="${state.currentUser.profilePicture}" alt="Avatar" class="w-full h-full object-cover rounded-xl">`;
+      const safeSideImg = buildSafeProfileImg(state.currentUser.profilePicture, 'w-full h-full object-cover rounded-xl', 'Avatar');
+      if (safeSideImg) {
+        sideAvatarEl.textContent = '';
+        sideAvatarEl.appendChild(safeSideImg);
         sideAvatarEl.className = 'w-10 h-10 rounded-xl overflow-hidden flex-shrink-0 border border-white/30';
       } else {
-        sideAvatarEl.innerHTML = '';
         sideAvatarEl.textContent = (state.currentUser.name || 'U').charAt(0).toUpperCase();
         sideAvatarEl.className = 'w-10 h-10 rounded-xl bg-ustp-gold text-slate-950 font-black flex items-center justify-center text-sm flex-shrink-0';
       }
@@ -1126,10 +1129,12 @@ async function saveRoleDashboardSettings(e, role) {
       defaultExcusedDays: Number(document.getElementById('perSetDefaultExcusedDays').value) || 3,
       defaultFollowUpNote: document.getElementById('perSetFollowUpNote').value.trim(),
       showLicenseOnCert: document.getElementById('perSetShowLicense').checked,
-      showAnnouncements: document.getElementById('perSetShowAnnouncements').checked,
-      weeklySchedule: collectNurseWeeklyScheduleFromDom(),
-      leaveRanges: Array.isArray(_nurseLeaveDraft) ? _nurseLeaveDraft : []
+      showAnnouncements: document.getElementById('perSetShowAnnouncements').checked
     };
+    if (state.currentUser && state.currentUser.role === 'doctor') {
+      settings.weeklySchedule = collectDoctorWeeklyScheduleFromDom();
+      settings.leaveRanges = Array.isArray(_doctorLeaveDraft) ? _doctorLeaveDraft : [];
+    }
     newPassword = (document.getElementById('perSetNewPassword').value || '').trim();
   }
 
@@ -1211,16 +1216,18 @@ async function refreshData(renderAll = true) {
     }
 
     if (state.currentUser.role === 'admin') {
-      const [auditRes, usersRes, secRes, recRes, setRes] = await Promise.all([
+      const [auditRes, usersRes, secRes, recRes, setRes, ticketsRes] = await Promise.all([
         fetch(`${API_BASE}/admin/audit-logs`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
         fetch(`${API_BASE}/admin/users`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
         fetch(`${API_BASE}/admin/security`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
         fetch(`${API_BASE}/admin/records`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
-        fetch(`${API_BASE}/admin/settings`, { headers: { 'Authorization': `Bearer ${state.token}` } })
+        fetch(`${API_BASE}/admin/settings`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
+        fetch(`${API_BASE}/admin/password-reset-tickets`, { headers: { 'Authorization': `Bearer ${state.token}` } })
       ]);
 
       if (auditRes.ok) state.auditLogs = await auditRes.json();
       if (usersRes.ok) state.adminUsers = await usersRes.json();
+      if (ticketsRes && ticketsRes.ok) state.adminResetTickets = await ticketsRes.json();
       if (secRes.ok) state.securityData = await secRes.json();
       if (recRes.ok) {
         const rData = await recRes.json();
@@ -1278,13 +1285,14 @@ function renderProfileView() {
   const idBadge = document.getElementById('profileDisplayIdBadge');
   const subtitle = document.getElementById('profileDisplaySubtitle');
 
-  // Task 5: Profile picture display
+  // Task 5: Profile picture display (safe DOM element creation)
   if (avatar) {
-    if (user.profilePicture) {
-      avatar.innerHTML = `<img src="${user.profilePicture}" alt="Profile photo" class="w-full h-full object-cover" data-onerror="hide">`;
+    const safeProfImg = buildSafeProfileImg(user.profilePicture, 'w-full h-full object-cover', 'Profile photo', { 'data-onerror': 'hide' });
+    if (safeProfImg) {
+      avatar.textContent = '';
+      avatar.appendChild(safeProfImg);
       avatar.className = 'w-20 h-20 rounded-2xl overflow-hidden shadow-md flex-shrink-0 border-2 border-slate-200';
     } else {
-      avatar.innerHTML = '';
       avatar.textContent = (user.name || 'U').charAt(0).toUpperCase();
       avatar.className = 'w-20 h-20 rounded-2xl bg-gradient-to-tr from-ustp-navy to-ustp-blue text-ustp-goldLight text-2xl font-black flex items-center justify-center shadow-md flex-shrink-0';
     }
@@ -1363,12 +1371,35 @@ function renderProfileView() {
 // TASK 5: PROFILE PICTURE MANAGEMENT
 // =========================================================================
 
+const PROFILE_PIC_DATA_URL_REGEX = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+const MAX_PROFILE_PIC_LENGTH = 300000;
+
+function isValidProfilePictureDataUrl(dataUrl) {
+  return (
+    typeof dataUrl === 'string' &&
+    dataUrl.length <= MAX_PROFILE_PIC_LENGTH &&
+    PROFILE_PIC_DATA_URL_REGEX.test(dataUrl)
+  );
+}
+
+function buildSafeProfileImg(dataUrl, className = 'w-full h-full object-cover', altText = 'Profile photo', extraAttrs = {}) {
+  if (!isValidProfilePictureDataUrl(dataUrl)) return null;
+  const img = document.createElement('img');
+  img.src = dataUrl;
+  img.alt = altText;
+  if (className) img.className = className;
+  Object.entries(extraAttrs).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) img.setAttribute(k, String(v));
+  });
+  return img;
+}
+
 function renderProfilePictureSection() {
   const container = document.getElementById('profilePicSection');
   if (!container) return;
 
   const user = state.currentUser;
-  const hasPhoto = !!(user && user.profilePicture);
+  const hasPhoto = !!(user && isValidProfilePictureDataUrl(user.profilePicture));
 
   container.innerHTML = `
     <div class="pt-2 border-t border-slate-100">
@@ -1378,10 +1409,7 @@ function renderProfilePictureSection() {
       </div>
       <div class="flex items-center gap-4 flex-wrap">
         <div id="profilePicPreview" class="w-16 h-16 rounded-xl overflow-hidden border-2 border-slate-200 flex-shrink-0 flex items-center justify-center bg-slate-100 text-slate-400">
-          ${hasPhoto
-      ? `<img src="${user.profilePicture}" alt="Profile" class="w-full h-full object-cover">`
-      : `<svg xmlns="http://www.w3.org/2000/svg" class="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`
-    }
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-7 h-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
         </div>
         <div class="flex-1 min-w-0">
           <label class="cursor-pointer inline-flex items-center gap-1.5 bg-ustp-navy hover:bg-ustp-navyLight text-white px-3.5 py-2 rounded-xl text-xs font-bold transition shadow-sm border border-slate-700">
@@ -1405,29 +1433,60 @@ function renderProfilePictureSection() {
       <div id="profilePicError" class="hidden mt-1.5 text-xs text-rose-600 font-medium bg-rose-50 px-2 py-1.5 rounded-lg border border-rose-100"></div>
     </div>
   `;
+
+  if (hasPhoto) {
+    const previewEl = document.getElementById('profilePicPreview');
+    const safeImg = buildSafeProfileImg(user.profilePicture, 'w-full h-full object-cover', 'Profile');
+    if (previewEl && safeImg) {
+      previewEl.textContent = '';
+      previewEl.appendChild(safeImg);
+    }
+  }
 }
 
 let _pendingProfilePicDataUrl = null;
 
 function _applyProfilePicToDOM(dataUrl) {
-  if (!dataUrl) return;
-  const imgHtml = `<img src="${dataUrl}" alt="Profile photo" class="w-full h-full object-cover" data-onerror="initial" data-initial="${escHtml((state.currentUser && state.currentUser.name || 'U').charAt(0).toUpperCase())}">`;
+  if (!isValidProfilePictureDataUrl(dataUrl)) return;
+  const initial = (state.currentUser && state.currentUser.name || 'U').charAt(0).toUpperCase();
 
   const profileAvatar = document.getElementById('profileAvatar');
   if (profileAvatar) {
-    profileAvatar.innerHTML = imgHtml;
-    profileAvatar.className = 'w-20 h-20 rounded-2xl overflow-hidden shadow-md flex-shrink-0 border-2 border-ustp-gold';
+    const img = buildSafeProfileImg(dataUrl, 'w-full h-full object-cover', 'Profile photo', { 'data-onerror': 'initial', 'data-initial': initial });
+    if (img) {
+      profileAvatar.textContent = '';
+      profileAvatar.appendChild(img);
+      profileAvatar.className = 'w-20 h-20 rounded-2xl overflow-hidden shadow-md flex-shrink-0 border-2 border-ustp-gold';
+    }
   }
 
   const profilePicPreview = document.getElementById('profilePicPreview');
   if (profilePicPreview) {
-    profilePicPreview.innerHTML = `<img src="${dataUrl}" alt="Profile" class="w-full h-full object-cover">`;
+    const img = buildSafeProfileImg(dataUrl, 'w-full h-full object-cover', 'Profile');
+    if (img) {
+      profilePicPreview.textContent = '';
+      profilePicPreview.appendChild(img);
+    }
   }
 
   const headerAvatar = document.getElementById('headerUserAvatar');
   if (headerAvatar) {
-    headerAvatar.innerHTML = `<img src="${dataUrl}" alt="Avatar" class="w-full h-full object-cover rounded-full">`;
-    headerAvatar.className = 'w-6 h-6 rounded-full overflow-hidden flex-shrink-0 border border-white/30';
+    const img = buildSafeProfileImg(dataUrl, 'w-full h-full object-cover rounded-full', 'Avatar');
+    if (img) {
+      headerAvatar.textContent = '';
+      headerAvatar.appendChild(img);
+      headerAvatar.className = 'w-6 h-6 rounded-full overflow-hidden flex-shrink-0 border border-white/30';
+    }
+  }
+
+  const sideAvatar = document.getElementById('sidebarUserAvatar');
+  if (sideAvatar) {
+    const img = buildSafeProfileImg(dataUrl, 'w-full h-full object-cover rounded-xl', 'Avatar');
+    if (img) {
+      sideAvatar.textContent = '';
+      sideAvatar.appendChild(img);
+      sideAvatar.className = 'w-10 h-10 rounded-xl overflow-hidden flex-shrink-0 border border-white/30';
+    }
   }
 
   const headerBtnText = document.getElementById('profilePicHeaderBtnText');
@@ -1465,17 +1524,30 @@ function handleProfilePicSelect(event) {
       const sx = (img.width - size) / 2;
       const sy = (img.height - size) / 2;
       ctx.drawImage(img, sx, sy, size, size, 0, 0, 256, 256);
-      _pendingProfilePicDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      const encoded = canvas.toDataURL('image/jpeg', 0.85);
+      if (!isValidProfilePictureDataUrl(encoded)) {
+        if (errorEl) { errorEl.textContent = 'Processed image exceeds allowed size or format.'; errorEl.classList.remove('hidden'); }
+        return;
+      }
+      _pendingProfilePicDataUrl = encoded;
 
       const preview = document.getElementById('profilePicPreview');
       if (preview) {
-        preview.innerHTML = `<img src="${_pendingProfilePicDataUrl}" alt="Preview" class="w-full h-full object-cover">`;
+        const safePreview = buildSafeProfileImg(_pendingProfilePicDataUrl, 'w-full h-full object-cover', 'Preview');
+        if (safePreview) {
+          preview.textContent = '';
+          preview.appendChild(safePreview);
+        }
       }
 
       const topAvatar = document.getElementById('profileAvatar');
       if (topAvatar) {
-        topAvatar.innerHTML = `<img src="${_pendingProfilePicDataUrl}" alt="Preview" class="w-full h-full object-cover">`;
-        topAvatar.className = 'w-20 h-20 rounded-2xl overflow-hidden shadow-md border-2 border-ustp-gold';
+        const safeTop = buildSafeProfileImg(_pendingProfilePicDataUrl, 'w-full h-full object-cover', 'Preview');
+        if (safeTop) {
+          topAvatar.textContent = '';
+          topAvatar.appendChild(safeTop);
+          topAvatar.className = 'w-20 h-20 rounded-2xl overflow-hidden shadow-md border-2 border-ustp-gold';
+        }
       }
 
       const actions = document.getElementById('profilePicActions');
@@ -2062,95 +2134,95 @@ function populatePersonnelSettingsForm() {
   if (licEl) licEl.checked = s.showLicenseOnCert !== false;
   if (annEl) annEl.checked = s.showAnnouncements !== false;
 
-  const schedSec = document.getElementById('nurseScheduleSection');
+  const schedSec = document.getElementById('doctorScheduleSection');
   if (schedSec) {
-    const isNurse = state.currentUser && state.currentUser.role === 'personnel';
-    schedSec.classList.toggle('hidden', !isNurse);
-    if (isNurse) {
-      renderNurseScheduleEditor(s);
+    const isDoctor = state.currentUser && state.currentUser.role === 'doctor';
+    schedSec.classList.toggle('hidden', !isDoctor);
+    if (isDoctor) {
+      renderDoctorScheduleEditor(s);
     }
   }
 }
 
-let _nurseLeaveDraft = [];
-const NURSE_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+let _doctorLeaveDraft = [];
+const SCHEDULE_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-function renderNurseScheduleEditor(settings) {
+function renderDoctorScheduleEditor(settings) {
   const sched = (settings && settings.weeklySchedule) || {};
-  const grid = document.getElementById('nurseWeeklyScheduleGrid');
+  const grid = document.getElementById('doctorWeeklyScheduleGrid');
   if (grid) {
-    grid.innerHTML = NURSE_DAY_NAMES.map((dayName, idx) => {
+    grid.innerHTML = SCHEDULE_DAY_NAMES.map((dayName, idx) => {
       const rule = sched[idx] || sched[String(idx)] || { enabled: true, start: '00:00', end: '23:59' };
       return `
         <div class="bg-white border border-slate-200 rounded-xl p-2.5 space-y-1.5">
           <label class="flex items-center justify-between font-bold text-slate-800 cursor-pointer">
             <span>${escHtml(dayName)}</span>
-            <input type="checkbox" id="nurseSchedDay_${idx}" ${rule.enabled !== false ? 'checked' : ''} class="rounded text-teal-700">
+            <input type="checkbox" id="doctorSchedDay_${idx}" ${rule.enabled !== false ? 'checked' : ''} class="rounded text-blue-700">
           </label>
           <div class="flex items-center gap-1 text-[10px]">
-            <input type="time" id="nurseSchedStart_${idx}" value="${escHtml(rule.start || '00:00')}" class="w-full px-1 py-1 bg-slate-50 border border-slate-200 rounded">
+            <input type="time" id="doctorSchedStart_${idx}" value="${escHtml(rule.start || '00:00')}" class="w-full px-1 py-1 bg-slate-50 border border-slate-200 rounded">
             <span>-</span>
-            <input type="time" id="nurseSchedEnd_${idx}" value="${escHtml(rule.end || '23:59')}" class="w-full px-1 py-1 bg-slate-50 border border-slate-200 rounded">
+            <input type="time" id="doctorSchedEnd_${idx}" value="${escHtml(rule.end || '23:59')}" class="w-full px-1 py-1 bg-slate-50 border border-slate-200 rounded">
           </div>
         </div>
       `;
     }).join('');
   }
-  _nurseLeaveDraft = Array.isArray(settings && settings.leaveRanges) ? settings.leaveRanges.map(l => ({ ...l })) : [];
-  renderNurseLeaveList();
+  _doctorLeaveDraft = Array.isArray(settings && settings.leaveRanges) ? settings.leaveRanges.map(l => ({ ...l })) : [];
+  renderDoctorLeaveList();
 }
 
-function renderNurseLeaveList() {
-  const listEl = document.getElementById('nurseLeaveList');
+function renderDoctorLeaveList() {
+  const listEl = document.getElementById('doctorLeaveList');
   if (!listEl) return;
-  if (_nurseLeaveDraft.length === 0) {
+  if (_doctorLeaveDraft.length === 0) {
     listEl.innerHTML = '<div class="text-[11px] text-slate-400 italic">No leave / unavailable dates scheduled.</div>';
     return;
   }
-  listEl.innerHTML = _nurseLeaveDraft.map((lv, idx) => `
+  listEl.innerHTML = _doctorLeaveDraft.map((lv, idx) => `
     <div class="flex items-center justify-between bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs">
       <div>
         <span class="font-bold text-slate-800">${escHtml(lv.startDate)} to ${escHtml(lv.endDate || lv.startDate)}</span>
         ${lv.note ? `<span class="text-slate-500 ml-1">— ${escHtml(lv.note)}</span>` : ''}
       </div>
-      <button type="button" data-fn="removeNurseLeaveRange" data-a1="${idx}" class="text-rose-600 hover:text-rose-800 font-bold text-[11px]">Remove</button>
+      <button type="button" data-fn="removeDoctorLeaveRange" data-a1="${idx}" class="text-rose-600 hover:text-rose-800 font-bold text-[11px]">Remove</button>
     </div>
   `).join('');
 }
 
-function addNurseLeaveRange() {
-  const start = document.getElementById('nurseLeaveStart')?.value;
-  const end = document.getElementById('nurseLeaveEnd')?.value || start;
-  const note = (document.getElementById('nurseLeaveNote')?.value || '').trim();
+function addDoctorLeaveRange() {
+  const start = document.getElementById('doctorLeaveStart')?.value;
+  const end = document.getElementById('doctorLeaveEnd')?.value || start;
+  const note = (document.getElementById('doctorLeaveNote')?.value || '').trim();
   if (!start) {
     showToast('Select a start date for the leave range.', 'warning');
     return;
   }
-  _nurseLeaveDraft.push({ startDate: start, endDate: end < start ? start : end, note });
-  document.getElementById('nurseLeaveStart').value = '';
-  document.getElementById('nurseLeaveEnd').value = '';
-  document.getElementById('nurseLeaveNote').value = '';
-  renderNurseLeaveList();
+  _doctorLeaveDraft.push({ startDate: start, endDate: end < start ? start : end, note });
+  document.getElementById('doctorLeaveStart').value = '';
+  document.getElementById('doctorLeaveEnd').value = '';
+  document.getElementById('doctorLeaveNote').value = '';
+  renderDoctorLeaveList();
 }
 
-function removeNurseLeaveRange(idx) {
-  _nurseLeaveDraft.splice(Number(idx), 1);
-  renderNurseLeaveList();
+function removeDoctorLeaveRange(idx) {
+  _doctorLeaveDraft.splice(Number(idx), 1);
+  renderDoctorLeaveList();
 }
 
-function collectNurseWeeklyScheduleFromDom() {
+function collectDoctorWeeklyScheduleFromDom() {
   const out = {};
   for (let i = 0; i < 7; i++) {
     out[i] = {
-      enabled: Boolean(document.getElementById(`nurseSchedDay_${i}`)?.checked),
-      start: document.getElementById(`nurseSchedStart_${i}`)?.value || '00:00',
-      end: document.getElementById(`nurseSchedEnd_${i}`)?.value || '23:59'
+      enabled: Boolean(document.getElementById(`doctorSchedDay_${i}`)?.checked),
+      start: document.getElementById(`doctorSchedStart_${i}`)?.value || '00:00',
+      end: document.getElementById(`doctorSchedEnd_${i}`)?.value || '23:59'
     };
   }
   return out;
 }
 
-function cancelNurseScheduleChanges() {
+function cancelDoctorScheduleChanges() {
   populatePersonnelSettingsForm();
   showToast('Schedule and settings changes discarded.', 'info');
 }
@@ -4095,8 +4167,13 @@ function switchAdminSection(sectionName) {
     }
   });
 
-  if (sectionName === 'overview') renderAdminOverviewSection();
-  else if (sectionName === 'users') renderAdminUsersTable();
+  if (sectionName === 'overview') {
+    renderAdminOverviewSection();
+    renderAdminResetTickets();
+  } else if (sectionName === 'users') {
+    renderAdminResetTickets();
+    renderAdminUsersTable();
+  }
   else if (sectionName === 'logs') renderAdminAuditLogsTable();
   else if (sectionName === 'reports') generateAdminReport(false);
   else if (sectionName === 'security') renderAdminSecuritySection();
@@ -4127,8 +4204,104 @@ function updateAdminSidebarBadges() {
 function renderAdminDashboard() {
   updateAdminSidebarBadges();
   renderAdminOverviewSection();
+  renderAdminResetTickets();
   renderAdminAuditLogsTable();
   switchAdminSection(state.adminSection || 'overview');
+}
+
+function formatRoleLabelForTicket(role) {
+  if (role === 'requester') return 'Student';
+  if (role === 'personnel') return 'Campus Nurse';
+  if (role === 'doctor') return 'Campus Doctor';
+  if (role === 'admin') return 'Administrator';
+  return role || 'User';
+}
+
+function renderAdminResetTickets() {
+  const tickets = Array.isArray(state.adminResetTickets) ? state.adminResetTickets : [];
+  const targets = [
+    { countId: 'adminOverviewResetTicketsCount', listId: 'adminOverviewResetTicketsList' },
+    { countId: 'adminUsersResetTicketsCount', listId: 'adminUsersResetTicketsList' }
+  ];
+
+  const html = tickets.length === 0
+    ? `<div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-500">No pending clinic password reset tickets.</div>`
+    : tickets.map(t => {
+        const roleLabel = formatRoleLabelForTicket(t.role);
+        const timeStr = t.requestedAt ? new Date(t.requestedAt).toLocaleString() : 'Just now';
+        return `
+          <div class="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-bold text-slate-900">${escHtml(t.userName || 'Unknown User')}</span>
+                <span class="px-2 py-0.5 rounded-full bg-white border border-amber-200 text-amber-800 text-[10px] font-bold uppercase">${escHtml(roleLabel)}</span>
+                <span class="text-[11px] text-slate-500 font-mono">${escHtml(timeStr)}</span>
+              </div>
+              <div class="text-[11px] text-slate-600 mt-0.5 truncate">${escHtml(t.email || '')} • Ticket <span class="font-mono">${escHtml(t.id)}</span></div>
+            </div>
+            <button type="button" data-fn="approveClinicResetTicket" data-a1="${escHtml(t.id)}"
+              class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex-shrink-0 shadow-sm transition">
+              Generate Temp Password &amp; Close
+            </button>
+          </div>
+        `;
+      }).join('');
+
+  targets.forEach(({ countId, listId }) => {
+    const countEl = document.getElementById(countId);
+    const listEl = document.getElementById(listId);
+    if (countEl) countEl.textContent = String(tickets.length);
+    if (listEl) listEl.innerHTML = html;
+  });
+}
+
+async function approveClinicResetTicket(ticketId) {
+  if (!ticketId) return;
+  try {
+    const res = await fetch(`${API_BASE}/admin/password-reset-tickets/${encodeURIComponent(ticketId)}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${state.token}` },
+      body: JSON.stringify({})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.error || 'Could not approve password reset ticket.', 'error');
+      return;
+    }
+    const valEl = document.getElementById('adminTempPwdValue');
+    const subEl = document.getElementById('adminTempPwdSubtitle');
+    if (valEl) valEl.textContent = data.temporaryPassword || '';
+    if (subEl && data.ticket) {
+      subEl.textContent = `Account: ${data.ticket.userName} (${formatRoleLabelForTicket(data.ticket.role)}) • Ticket ${data.ticket.id} closed`;
+    }
+    document.getElementById('adminTempPasswordModal')?.classList.remove('hidden');
+    if (window.lucide) window.lucide.createIcons();
+    showToast(data.message || 'Temporary password generated and ticket closed.', 'success');
+    await refreshData(true);
+  } catch (_) {
+    showToast('Server error approving password reset ticket.', 'error');
+  }
+}
+
+function closeAdminTempPasswordModal() {
+  const valEl = document.getElementById('adminTempPwdValue');
+  if (valEl) valEl.textContent = '';
+  document.getElementById('adminTempPasswordModal')?.classList.add('hidden');
+}
+
+async function copyAdminTempPassword() {
+  const pwd = document.getElementById('adminTempPwdValue')?.textContent || '';
+  if (!pwd) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(pwd);
+      showToast('Temporary password copied to clipboard.', 'success');
+    } else {
+      showToast('Please select and copy the temporary password manually.', 'info');
+    }
+  } catch (_) {
+    showToast('Please select and copy the temporary password manually.', 'info');
+  }
 }
 
 // -------------------------------------------------------------------------
@@ -6785,8 +6958,8 @@ function initCspEventDelegation() {
     'useDrawnModalSignature()': () => useDrawnModalSignature(),
     'cancelProfileSignatureDraft()': () => cancelProfileSignatureDraft(),
     'cancelModalSignatureDraft()': () => cancelModalSignatureDraft(),
-    'addNurseLeaveRange()': () => addNurseLeaveRange(),
-    'cancelNurseScheduleChanges()': () => cancelNurseScheduleChanges(),
+    'addDoctorLeaveRange()': () => addDoctorLeaveRange(),
+    'cancelDoctorScheduleChanges()': () => cancelDoctorScheduleChanges(),
     'returnCheckupToNurse()': () => returnCheckupToNurse(),
     'if(event.target === this) closeCertificateModal()': (e, el) => { if (e.target === el) closeCertificateModal(); },
     'downloadCurrentCertificatePdf()': () => downloadCurrentCertificatePdf(),
@@ -6802,7 +6975,9 @@ function initCspEventDelegation() {
     'openForgotPasswordModal()': () => openForgotPasswordModal(),
     'closeForgotPasswordModal()': () => closeForgotPasswordModal(),
     'backToForgotStep1()': () => backToForgotStep1(),
-    'toggleForgotPwdVisibility()': () => toggleForgotPwdVisibility()
+    'toggleForgotPwdVisibility()': () => toggleForgotPwdVisibility(),
+    'closeAdminTempPasswordModal()': () => closeAdminTempPasswordModal(),
+    'copyAdminTempPassword()': () => copyAdminTempPassword()
   };
 
   const CSP_CHANGE_MAP = {
@@ -6866,7 +7041,7 @@ function initCspEventDelegation() {
     reassignRequestToNurse: (a1) => reassignRequestToNurse(a1),
     setDocCertStatusChip: (a1) => setDocCertStatusChip(a1),
     changeDocCertPage: (a1) => changeDocCertPage(a1),
-    removeNurseLeaveRange: (a1) => removeNurseLeaveRange(a1),
+    removeDoctorLeaveRange: (a1) => removeDoctorLeaveRange(a1),
     updateRequestStatus: (a1, a2, a3) => updateRequestStatus(a1, a2, a3),
     openClinicalModal: (a1) => openClinicalModal(a1),
     updateAdminUserStatus: (a1, a2) => updateAdminUserStatus(a1, a2),
@@ -6875,6 +7050,7 @@ function initCspEventDelegation() {
     openUserDetailModal: (a1) => openUserDetailModal(a1),
     openAdminUserModal: (a1) => openAdminUserModal(a1),
     openAdminResetPasswordModal: (a1) => openAdminResetPasswordModal(a1),
+    approveClinicResetTicket: (a1) => approveClinicResetTicket(a1),
     confirmDeleteUser: (a1) => confirmDeleteUser(a1),
     changeUsersPage: (a1) => changeUsersPage(Number(a1)),
     changeAuditPage: (a1) => changeAuditPage(Number(a1)),
@@ -6891,6 +7067,11 @@ function initCspEventDelegation() {
   };
 
   document.addEventListener('click', (e) => {
+    const accBtn = e.target.closest('.vc-acc-trigger');
+    if (accBtn) {
+      toggleAccordionTrigger(accBtn);
+      return;
+    }
     const dynEl = e.target.closest('[data-fn]');
     if (dynEl) {
       const fn = DYNAMIC_FN_MAP[dynEl.dataset.fn];
@@ -6930,6 +7111,12 @@ function initCspEventDelegation() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
+      const accBtn = e.target.closest('.vc-acc-trigger');
+      if (accBtn) {
+        e.preventDefault();
+        toggleAccordionTrigger(accBtn);
+        return;
+      }
       const notifEl = e.target.closest('[data-fn="handleNotifClick"]');
       if (notifEl) {
         e.preventDefault();
@@ -6937,6 +7124,15 @@ function initCspEventDelegation() {
       }
     }
   });
+
+  // Auto-expand any collapsed accordion panel containing an invalid form control on submit
+  document.addEventListener('invalid', (e) => {
+    const panel = e.target && e.target.closest && e.target.closest('.vc-acc-panel.hidden');
+    if (panel && panel.id) {
+      const trigger = document.querySelector(`.vc-acc-trigger[aria-controls="${panel.id}"]`);
+      if (trigger) toggleAccordionTrigger(trigger, true);
+    }
+  }, true);
 
   document.addEventListener('error', (e) => {
     const img = e.target;
@@ -6946,4 +7142,33 @@ function initCspEventDelegation() {
       img.parentElement.textContent = img.dataset.initial || 'U';
     }
   }, true);
+}
+
+function toggleAccordionTrigger(triggerBtn, forceOpen = false) {
+  if (!triggerBtn) return;
+  const group = triggerBtn.closest('[data-accordion-group]');
+  const targetId = triggerBtn.getAttribute('aria-controls');
+  const targetPanel = targetId ? document.getElementById(targetId) : null;
+  if (!targetPanel) return;
+
+  const isCurrentlyOpen = triggerBtn.getAttribute('aria-expanded') === 'true';
+  const shouldOpen = forceOpen ? true : !isCurrentlyOpen;
+
+  // Enforce only one section open at a time within the accordion group
+  if (group) {
+    group.querySelectorAll('.vc-acc-trigger').forEach(btn => {
+      const pId = btn.getAttribute('aria-controls');
+      const panel = pId ? document.getElementById(pId) : null;
+      btn.setAttribute('aria-expanded', 'false');
+      if (panel) panel.classList.add('hidden');
+    });
+  }
+
+  if (shouldOpen) {
+    triggerBtn.setAttribute('aria-expanded', 'true');
+    targetPanel.classList.remove('hidden');
+    if (targetId === 'accPanel_profSignature') {
+      setTimeout(() => initSignaturePadCanvas('profSignatureCanvas'), 40);
+    }
+  }
 }

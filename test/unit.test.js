@@ -925,30 +925,34 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     });
     assert.equal(assignOffRes.status, 409);
 
-    // Nurse sets leave range covering today while dutyStatus is on_duty -> still off_duty -> 409
+    // Doctor sets leave range covering today -> GET /api/doctor/availability reports off_duty
     const todayStr = new Date().toISOString().split('T')[0];
-    await fetch(`${baseUrl}/api/users/settings`, {
+    const docLeaveRes = await fetch(`${baseUrl}/api/users/settings`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
       body: JSON.stringify({
         settings: {
           dutyStatus: 'on_duty',
-          leaveRanges: [{ startDate: todayStr, endDate: todayStr, note: 'Annual leave' }]
+          leaveRanges: [{ startDate: todayStr, endDate: todayStr, note: 'Medical conference' }]
         }
       })
     });
-    const assignLeaveRes = await fetch(`${baseUrl}/api/requests/${req2.id}/assign`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
-      body: JSON.stringify({ nurseId: nurse.data.user.id })
-    });
-    assert.equal(assignLeaveRes.status, 409);
+    assert.equal(docLeaveRes.status, 200);
+    const docAvailRes = await fetch(`${baseUrl}/api/doctor/availability`, { headers: { Cookie: student.cookie } });
+    assert.equal(docAvailRes.status, 200);
+    const docAvailBody = await docAvailRes.json();
+    assert.equal(docAvailBody.doctors[0].effectiveStatus, 'off_duty');
 
-    // Clear leave -> nurse is back on duty -> Doctor can reassign req1
+    // Clear doctor leave & bring nurse back on duty -> Doctor can reassign req1
+    await fetch(`${baseUrl}/api/users/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
+      body: JSON.stringify({ settings: { dutyStatus: 'on_duty', leaveRanges: [] } })
+    });
     await fetch(`${baseUrl}/api/users/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
-      body: JSON.stringify({ settings: { dutyStatus: 'on_duty', leaveRanges: [] } })
+      body: JSON.stringify({ settings: { dutyStatus: 'on_duty' } })
     });
     const reassignRes = await fetch(`${baseUrl}/api/requests/${req1.id}/reassign`, {
       method: 'POST',
@@ -958,6 +962,19 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.equal(reassignRes.status, 200);
     const reassignBody = await reassignRes.json();
     assert.equal(reassignBody.request.needsReassignment, false);
+
+    // Safe migration test: legacy nurse schedule/leave data is migrated to doctor and preserved (not lost)
+    const dbMod = require('../lib/db');
+    const sarahUser = dbMod.getDb().users.find(u => u.role === 'personnel');
+    sarahUser.settings.leaveRanges = [{ startDate: '2027-01-01', endDate: '2027-01-02', note: 'Migrated leave' }];
+    dbMod.ensureDbSchema();
+    assert.equal(sarahUser.settings.leaveRanges, undefined);
+    assert.ok(sarahUser.settings.migratedLegacySchedule && sarahUser.settings.migratedLegacySchedule.leaveRanges.length === 1);
+    const docUser = dbMod.getDb().users.find(u => u.role === 'doctor');
+    assert.ok(docUser.settings.leaveRanges.some(l => l.note === 'Migrated leave'));
+    docUser.settings.leaveRanges = [];
+    delete sarahUser.settings.migratedLegacySchedule;
+    dbMod.saveDb();
   });
 
   test('43. High 1: Backups stored as standalone AES-256-GCM encrypted files, no data in db.backups, tamper check & password-gated restore', async () => {
@@ -1256,5 +1273,211 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     }
     const latestAudit2 = dbMod.getDb().auditLogs.find(a => a.action === 'CERTIFICATE_VERIFY_FAILED_AGGREGATE');
     assert.ok(!latestAudit2.targetId.includes('<') && !latestAudit2.targetId.includes('>'), 'Stored code must be sanitized of HTML tags');
+  });
+
+  test('48. Settings & Profile accordions exist for all roles with accessible ARIA attributes and keyboard/single-open handler', () => {
+    const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    for (const group of ['studentSettings', 'personnelSettings', 'adminSettings', 'userProfile']) {
+      assert.ok(html.includes(`data-accordion-group="${group}"`), `Missing accordion group ${group}`);
+    }
+    const triggerMatches = [...html.matchAll(/<button\b[^>]*class="[^"]*vc-acc-trigger[^"]*"[^>]*>/g)];
+    assert.ok(triggerMatches.length >= 15, `Expected at least 15 accordion triggers across all roles, found ${triggerMatches.length}`);
+    for (const m of triggerMatches) {
+      assert.match(m[0], /aria-expanded="false"/, 'Accordion triggers must be collapsed by default');
+      assert.match(m[0], /aria-controls="accPanel_[^"]+"/, 'Accordion trigger must have aria-controls');
+    }
+    assert.ok(appJs.includes('function toggleAccordionTrigger('), 'app.js must define toggleAccordionTrigger');
+    assert.ok(appJs.includes("e.key === 'Enter' || e.key === ' '"), 'app.js must support Enter/Space keyboard toggling');
+  });
+
+  test('49. Clinic password reset flow (no SMTP): neutral message, admin ticket queue, one-time temp password, forced change at next login, and full audit trail', async () => {
+    const dbMod = require('../lib/db');
+    const admin = await loginAs('admin.clinic@ustp.edu.ph');
+    const targetEmail = 'harvey.pagtalunan@ustp.edu.ph';
+    const unknownEmail = 'not.registered.user@ustp.edu.ph';
+
+    // Ensure no pre-existing pending ticket for target user
+    if (Array.isArray(dbMod.getDb().passwordResetTickets)) {
+      dbMod.getDb().passwordResetTickets = dbMod.getDb().passwordResetTickets.filter(t => t.email !== targetEmail);
+    }
+
+    // 1. Neutral response for registered and unregistered email mentioning email & clinic
+    const resKnown = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: targetEmail })
+    });
+    const resUnknown = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: unknownEmail })
+    });
+    assert.equal(resKnown.status, 200);
+    assert.equal(resUnknown.status, 200);
+    const bodyKnown = await resKnown.json();
+    const bodyUnknown = await resUnknown.json();
+    assert.deepEqual(bodyKnown, bodyUnknown, 'Known and unknown emails must get identical neutral response');
+    assert.match(bodyKnown.message, /submitted/i);
+    assert.match(bodyKnown.message, /email/i);
+    assert.match(bodyKnown.message, /clinic/i);
+
+    // 2. Admin sees pending ticket with user name, role, and timestamp
+    const listRes = await fetch(`${baseUrl}/api/admin/password-reset-tickets`, {
+      headers: { Cookie: admin.cookie }
+    });
+    assert.equal(listRes.status, 200);
+    const tickets = await listRes.json();
+    const ticket = tickets.find(t => t.email === targetEmail);
+    assert.ok(ticket, 'Admin must see pending reset ticket for user');
+    assert.ok(ticket.userName && ticket.role && ticket.requestedAt, 'Ticket must include userName, role, and requestedAt');
+
+    // 3. Admin approves ticket -> generates one-time temp password & closes ticket
+    const approveRes = await fetch(`${baseUrl}/api/admin/password-reset-tickets/${ticket.id}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({})
+    });
+    assert.equal(approveRes.status, 200);
+    const approveBody = await approveRes.json();
+    assert.ok(approveBody.temporaryPassword && approveBody.temporaryPassword.length >= 12, 'Must return a strong one-time temporary password');
+    assert.equal(approveBody.shownOnce, true);
+    assert.equal(approveBody.ticket.status, 'closed');
+
+    // Re-approving closed ticket is rejected (password shown once only)
+    const reApprove = await fetch(`${baseUrl}/api/admin/password-reset-tickets/${ticket.id}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({})
+    });
+    assert.equal(reApprove.status, 400);
+
+    // Ticket no longer appears in pending list
+    const listAfter = await (await fetch(`${baseUrl}/api/admin/password-reset-tickets`, {
+      headers: { Cookie: admin.cookie }
+    })).json();
+    assert.ok(!listAfter.some(t => t.id === ticket.id), 'Closed ticket must leave pending queue');
+
+    // 4. User logs in with temporary password -> forced to change password before using other endpoints
+    const tempLogin = await loginAs(targetEmail, approveBody.temporaryPassword);
+    assert.equal(tempLogin.res.status, 200);
+    assert.equal(tempLogin.data.mustChangePassword, true);
+
+    const blockedReq = await fetch(`${baseUrl}/api/requests`, {
+      headers: { Cookie: tempLogin.cookie }
+    });
+    assert.equal(blockedReq.status, 403);
+    const blockedBody = await blockedReq.json();
+    assert.equal(blockedBody.code, 'PASSWORD_CHANGE_REQUIRED');
+
+    // 5. User changes password -> normal access restored
+    const freshPass = 'Restored@Pass99!';
+    const changeRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: tempLogin.cookie, 'X-CSRF-Token': tempLogin.csrfToken },
+      body: JSON.stringify({ currentPassword: approveBody.temporaryPassword, newPassword: freshPass })
+    });
+    assert.equal(changeRes.status, 200);
+    const newSession = await loginAs(targetEmail, freshPass);
+    assert.equal(newSession.res.status, 200);
+    assert.equal(newSession.data.mustChangePassword, false);
+    const allowedReq = await fetch(`${baseUrl}/api/requests`, {
+      headers: { Cookie: newSession.cookie }
+    });
+    assert.equal(allowedReq.status, 200);
+
+    // 6. Audit trail logged every step without leaking temporary password
+    const logs = dbMod.getDb().auditLogs || [];
+    for (const action of ['PASSWORD_RESET_TICKET_CREATED', 'PASSWORD_RESET_REQUESTED', 'PASSWORD_RESET', 'PASSWORD_RESET_TICKET_CLOSED', 'PASSWORD_CHANGED']) {
+      assert.ok(logs.some(l => l.action === action), `Audit trail must record ${action}`);
+    }
+    const serializedLogs = JSON.stringify(logs);
+    assert.ok(!serializedLogs.includes(approveBody.temporaryPassword), 'Temporary password must never appear in audit logs');
+  });
+
+  test('50. Profile picture validation: accepts valid PNG/JPEG/WebP, rejects oversized/wrong-type/SVG/double-quote before mutating user, and frontend uses createElement', async () => {
+    const nurse = await loginAs('nurse.sarah@ustp.edu.ph');
+    assert.equal(nurse.res.status, 200);
+    const originalName = nurse.data.user.name;
+
+    const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const validJpeg = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+    const validWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+
+    for (const pic of [validPng, validJpeg, validWebp]) {
+      const okRes = await fetch(`${baseUrl}/api/users/profile`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+        body: JSON.stringify({ profilePicture: pic })
+      });
+      assert.equal(okRes.status, 200, `Valid profile picture must be accepted: ${pic.slice(0, 30)}`);
+    }
+
+    const badCases = [
+      { label: 'oversized', value: 'data:image/png;base64,' + 'A'.repeat(300001) },
+      { label: 'wrong-type (gif)', value: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' },
+      { label: 'malicious svg', value: 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9ImFsZXJ0KDEpIi8+' },
+      { label: 'double quote injection', value: 'data:image/png;base64,AAAA" onload="alert(1)' },
+      { label: 'javascript url', value: 'javascript:alert(1)' }
+    ];
+
+    for (const tc of badCases) {
+      const badRes = await fetch(`${baseUrl}/api/users/profile`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+        body: JSON.stringify({ name: 'SHOULD_NOT_MUTATE', profilePicture: tc.value })
+      });
+      assert.equal(badRes.status, 400, `Expected 400 for ${tc.label}, got ${badRes.status}`);
+
+      // Verify user was NOT mutated before rejection
+      const meRes = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: nurse.cookie } });
+      const meData = await meRes.json();
+      assert.equal(meData.name, originalName, `User name must not mutate when ${tc.label} profilePicture is rejected`);
+      assert.equal(meData.profilePicture, validWebp, `profilePicture must remain unchanged after ${tc.label} rejection`);
+    }
+
+    // Frontend check: uses createElement('img') helper and no innerHTML interpolation of profilePicture
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    assert.ok(appJs.includes('function buildSafeProfileImg('), 'app.js must define buildSafeProfileImg helper');
+    assert.ok(appJs.includes("document.createElement('img')"), 'buildSafeProfileImg must create <img> via document.createElement');
+    assert.ok(appJs.includes('/^data:image\\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/'), 'app.js must validate data URL with strict regex');
+    assert.ok(!/<img\s+src="\$\{[^}]*profilePicture/i.test(appJs), 'app.js must not interpolate profilePicture into innerHTML <img>');
+    assert.ok(!/<img\s+src="\$\{[^}]*_pendingProfilePicDataUrl/i.test(appJs), 'app.js must not interpolate _pendingProfilePicDataUrl into innerHTML <img>');
+  });
+
+  test('51. Proposal, code, and README security defaults match (12h JWT, 30m inactivity timeout, lockout, AES-256-GCM, no fake ng wrappers)', () => {
+    const cfg = require('../lib/config');
+    const dbMod = require('../lib/db');
+    const defaults = dbMod.getDefaultSystemSettings();
+    const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+
+    assert.equal(cfg.TOKEN_TTL, '12h', 'JWT TOKEN_TTL must be 12h per proposal');
+    assert.equal(cfg.TOKEN_TTL_MS, 12 * 60 * 60 * 1000, 'TOKEN_TTL_MS must be 12 hours in ms');
+    assert.equal(defaults.sessionTimeoutMinutes, 30, 'Default inactivity auto-logout must be 30 minutes');
+    assert.equal(defaults.maxFailedLoginAttempts, 5, 'Default max failed login attempts must be 5');
+    assert.equal(defaults.lockoutDurationMinutes, 15, 'Default lockout duration must be 15 minutes');
+
+    assert.match(readme, /12 hours/, 'README must document 12-hour JWT expiry');
+    assert.match(readme, /30 minutes/, 'README must document 30-minute default inactivity timeout');
+    assert.match(readme, /AES-256-GCM/, 'README must document AES-256-GCM encryption');
+    assert.ok(!pkg.bin && !pkg.scripts.ng, 'package.json must not include fake ng bin or script');
+    for (const f of ['ng', 'ng.cmd', 'ng.ps1']) {
+      assert.ok(!fs.existsSync(path.join(__dirname, '..', f)), `${f} must be deleted`);
+    }
+  });
+
+  test('52. Mobile LAN HTTP compatibility: non-prod CSP omits upgrade-insecure-requests, omits HSTS, and serves static assets at root paths', async () => {
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const csp = htmlRes.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes("script-src 'self'"), 'Strict CSP script-src must remain intact');
+    assert.ok(!csp.includes('upgrade-insecure-requests'), 'Non-prod HTTP server must not send upgrade-insecure-requests so mobile LAN clients load CSS/JS/images');
+    assert.equal(htmlRes.headers.get('strict-transport-security'), null, 'Non-prod HTTP server must not send HSTS');
+
+    for (const asset of ['/vendor/tailwind-3.4.17.min.js', '/styles.css', '/app.js', '/assets/ustp-logo.svg']) {
+      const aRes = await fetch(`${baseUrl}${asset}`);
+      assert.equal(aRes.status, 200, `Asset ${asset} must return 200`);
+    }
   });
 });

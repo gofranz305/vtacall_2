@@ -17,6 +17,8 @@ const app = express();
 app.set('trust proxy', 1);
 
 // Security Headers via Helmet + Strict CSP (self-hosted vendor scripts, no unsafe-inline scripts, no third-party QR CDN)
+// Note: disable upgrade-insecure-requests & HSTS outside production so phones connecting over plain HTTP LAN
+// (http://192.168.x.x:3000) do not get their CSS/JS/images broken by forced https:// upgrades.
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -29,13 +31,16 @@ app.use(helmet({
       connectSrc: ["'self'"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
-      baseUri: ["'self'"]
+      baseUri: ["'self'"],
+      upgradeInsecureRequests: IS_PROD ? [] : null
     }
   },
+  strictTransportSecurity: IS_PROD ? undefined : false,
+  crossOriginOpenerPolicy: IS_PROD ? { policy: 'same-origin' } : false,
   crossOriginEmbedderPolicy: false
 }));
 
-// Restricted CORS (LAN 192.168.x.x / localhost allowed ONLY outside production)
+// Restricted CORS (LAN private IPv4 / localhost allowed ONLY outside production)
 const allowedOrigins = CORS_ORIGIN
   ? CORS_ORIGIN.split(',').map(s => s.trim()).filter(Boolean)
   : ['http://localhost:3000', 'http://127.0.0.1:3000'];
@@ -46,7 +51,7 @@ app.use(cors({
     if (allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
-    if (!IS_PROD && /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/.test(origin)) {
+    if (!IS_PROD && /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin)) {
       return callback(null, true);
     }
     return callback(new Error('CORS origin not allowed'));

@@ -22,6 +22,11 @@ body {
   overflow-x: hidden;
 }
 
+/* Pre-Tailwind FOUC guard on slower mobile connections (no !important so responsive classes override) */
+.hidden {
+  display: none;
+}
+
 /* Custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
@@ -473,4 +478,16 @@ main .bg-white.rounded-2xl {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Settings & Profile Accessible Accordions */
+.vc-acc-trigger .vc-acc-chevron {
+  transition: transform 0.2s ease;
+}
+.vc-acc-trigger[aria-expanded="true"] .vc-acc-chevron {
+  transform: rotate(180deg);
+}
+.vc-acc-trigger:focus-visible {
+  outline: 2px solid #1E3A8A;
+  outline-offset: -2px;
 }

@@ -28,7 +28,7 @@ npm start
 
 ### To run tests and build checks:
 ```bash
-# Run automated test suite (36/36 passing: 25 static/crypto checks + 11 live HTTP integration tests)
+# Run automated test suite (51/51 passing: 25 static/crypto checks + 26 live HTTP integration tests)
 npm test
 
 # Run build / syntax compilation check
@@ -43,6 +43,7 @@ npm run build
 - **Pending Triage Queue & Nurse Assignment**: New student checkup requests arrive in the Doctor's **Pending Triage Queue**, where the doctor reviews symptoms/urgency and assigns the request to an active Campus Nurse (`POST /api/requests/:id/assign`).
 - **Clinical Validation, Diagnosis & Prescription**: Reviews the nurse's on-site checkup findings (vital signs, physical observations, and nurse notes) and enters the **Official Clinical Diagnosis**, **Prescribed Medication**, care recommendations, excused dates, certificate validity date, and physician remarks.
 - **Digital Signature Pad (Draw, Upload & 1-Click Apply)**: The doctor can draw or upload their digital signature on their Profile (`#profSignatureCanvas`) and apply it to certificates with one click (`applySavedDoctorSignatureOneClick()`).
+- **Weekly Shift Schedule & Leave / Unavailable Dates**: The doctor manages their weekly duty hours and leave/unavailable date ranges in Doctor Settings (`#doctorScheduleSection`), exposed via `GET /api/doctor/availability`.
 - **Sign & Send to Student**: Only the doctor can click **Sign & Send to Student** (`POST /api/requests/:id/doctor-validate` / `POST /api/certificates/:id/sign-and-send`), which seals the final certificate with a keyed HMAC-SHA256 integrity hash (re-verified on view and public QR lookup), generates the official QR code, marks the request complete, and sends the notification to the student.
 - **Return to Nurse**: If corrections are needed on the nurse's checkup findings, the doctor can click **Return to Nurse** (`POST /api/requests/:id/return-to-nurse`) with a revision note so the nurse can fix and resubmit the checkup.
 
@@ -69,11 +70,17 @@ npm run build
 
 ## 🔒 2. Security, Encryption at Rest & Reliability
 
+- **Session & Authentication Policy (Matches Project Proposal)**:
+  - **JWT Expiry**: `12 hours` (`TOKEN_TTL = '12h'` in `lib/config.js`, with matching 12-hour `HttpOnly` auth and CSRF cookie lifetimes in `lib/middleware.js`).
+  - **Inactivity Auto-Logout**: `30 minutes` by default (`sessionTimeoutMinutes: 30` in `lib/db.js`), adjustable by the Administrator in System Settings (`PUT /api/admin/settings`) and enforced both server-side and client-side.
+  - **Account Lockout**: Automatic account lockout after `5` consecutive failed login attempts for `15 minutes` by default (`maxFailedLoginAttempts: 5`, `lockoutDurationMinutes: 15`, adjustable by the Administrator).
+  - **Clinic Password Reset Flow**: Self-service email codes when SMTP is configured, or neutral clinic password reset tickets when SMTP is not configured — visible on the Admin Dashboard with one-time generated temporary passwords (`mustChangePassword: true` enforced with `403 PASSWORD_CHANGE_REQUIRED` until changed) and full audit logging.
+  - **Strict Profile Picture Validation**: Server-side regex (`/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/`) and `300,000`-character limit checked before mutating user records, paired with DOM-safe `createElement('img')` rendering (no `innerHTML` interpolation).
 - **AES-256-GCM Encryption at Rest**: Sensitive medical fields — including `diagnosis`, `prescribedMedication`, `prescriptionAndCare`, `nurseNotes`, `symptomsObserved`, and `doctorSignature` — are encrypted at rest (`ENC:v1:...`) in `data/vitacall-db.json` using AES-256-GCM.
 - **Privacy-Preserving Public QR Verification (`GET /api/verify-certificate/:code`)**: Public verification only succeeds for doctor-signed, valid certificates (rejecting drafts and revoked certificates) and **never** exposes clinical diagnosis, prescribed medication, vitals, or nurse notes.
-- **Tamper-Evident Audit Trail**: Every major action (`TRIAGE_ASSIGNED`, `UNAUTHORIZED_NURSE_ASSIGN_ATTEMPT`, `NURSE_DIAGNOSIS_REJECTED`, `DRAFT_CERTIFICATE_CREATED`, `DOCTOR_VALIDATED_CHECKUP`, `CERTIFICATE_SIGNED_AND_SENT`, `CHECKUP_RETURNED_TO_NURSE`, `DOCTOR_SIGNATURE_UPDATED`, `CERTIFICATE_REVOKED`, `UNAUTHORIZED_SIGN_ATTEMPT`, `BACKUP_RESTORED`, `BOOTSTRAP_ADMIN_CREATED`) is recorded with a keyed HMAC-SHA256 hash chain in the immutable audit trail (with automatic archival when exceeding 1,000 entries). *Note: Existing historical audit entries are kept untouched so their cryptographic HMAC hash chain remains verifiable, while all new audit entries and notifications scrub personal names, emails, phones, and boarding house addresses in favor of record IDs.*
+- **Tamper-Evident Audit Trail**: Every major action (`TRIAGE_ASSIGNED`, `UNAUTHORIZED_NURSE_ASSIGN_ATTEMPT`, `NURSE_DIAGNOSIS_REJECTED`, `DRAFT_CERTIFICATE_CREATED`, `DOCTOR_VALIDATED_CHECKUP`, `CERTIFICATE_SIGNED_AND_SENT`, `CHECKUP_RETURNED_TO_NURSE`, `DOCTOR_SIGNATURE_UPDATED`, `CERTIFICATE_REVOKED`, `UNAUTHORIZED_SIGN_ATTEMPT`, `PASSWORD_RESET_TICKET_CREATED`, `PASSWORD_RESET_TICKET_CLOSED`, `BACKUP_RESTORED`, `BOOTSTRAP_ADMIN_CREATED`) is recorded with a keyed HMAC-SHA256 hash chain in the immutable audit trail (with automatic archival when exceeding 1,000 entries). *Note: Existing historical audit entries are kept untouched so their cryptographic HMAC hash chain remains verifiable, while all new audit entries and notifications scrub personal names, emails, phones, and boarding house addresses in favor of record IDs.*
 - **Standalone Encrypted Backups**: Database snapshots (`POST /api/admin/backups` and scheduled automatic backups) are stored as standalone whole-file **AES-256-GCM** encrypted `.enc` files (`mode 0o600`) inside `data/backups/`, with only metadata and SHA-256 checksums kept in `vitacall-db.json`. Restoring requires administrator password re-entry, verifies the SHA-256 hash and GCM auth tag, and creates an automatic pre-restore safety backup first.
-- **Automated Test Suite**: 48/48 tests in `test/unit.test.js` covering RBAC, CSRF, strict self-hosted CSP, HMAC tampering detection, standalone encrypted backups, non-destructive Firestore sync, production admin bootstrap, PII redaction, and nurse schedule enforcement.
+- **Automated Test Suite**: 51/51 tests in `test/unit.test.js` covering RBAC, CSRF, strict self-hosted CSP, HMAC tampering detection, standalone encrypted backups, non-destructive Firestore sync, production admin bootstrap, PII redaction, doctor schedule/leave & nurse duty-status enforcement, accessible accordion Settings/Profile UI, clinic password reset tickets, profile picture validation, and proposal security defaults.
 
 ---
 
