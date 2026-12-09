@@ -589,90 +589,6 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     }
   });
 
-  test('37. Forgot password & reset flow: neutral responses, HMAC-hashed code, 5-attempt lock, expiry, complexity & session revocation', async () => {
-    const dbMod = require('../lib/db');
-    const { generateHmac } = require('../lib/crypto');
-    const knownEmail = 'franz.go@ustp.edu.ph';
-    const unknownEmail = 'nonexistent.user@ustp.edu.ph';
-
-    // Log in before reset to verify old session is revoked after reset
-    const beforeSession = await loginAs(knownEmail);
-    assert.equal(beforeSession.res.status, 200);
-
-    const rKnown = await fetch(`${baseUrl}/api/auth/forgot-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: knownEmail })
-    });
-    const rUnknown = await fetch(`${baseUrl}/api/auth/forgot-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: unknownEmail })
-    });
-    assert.equal(rKnown.status, 200);
-    assert.equal(rUnknown.status, 200);
-    const jKnown = await rKnown.json();
-    const jUnknown = await rUnknown.json();
-    assert.deepEqual(jKnown, jUnknown, 'Known and unknown emails must return identical responses');
-
-    // Verify plaintext code is NOT stored
-    const rec = dbMod.getDb().passwordResets[knownEmail];
-    assert.ok(rec && rec.codeHash && !rec.code, 'Reset record must store codeHash only, never plaintext code');
-
-    // Wrong code 5 times locks the code
-    for (let i = 0; i < 5; i++) {
-      const bad = await fetch(`${baseUrl}/api/auth/reset-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: knownEmail, code: '000000', newPassword: 'Valid@Password1' })
-      });
-      assert.equal(bad.status, 400);
-    }
-    assert.equal(dbMod.getDb().passwordResets[knownEmail].locked, true);
-
-    // Request a fresh code, test expired code rejection
-    await fetch(`${baseUrl}/api/auth/forgot-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: knownEmail })
-    });
-    dbMod.getDb().passwordResets[knownEmail].expiresAt = Date.now() - 1000;
-    const expRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: knownEmail, code: '123456', newPassword: 'Valid@Password1' })
-    });
-    assert.equal(expRes.status, 400);
-
-    // Plant known code HMAC and test weak password rejection -> then valid reset -> old session invalidated
-    const knownCode = '654321';
-    dbMod.getDb().passwordResets[knownEmail] = {
-      codeHash: generateHmac(`pwd-reset:${knownEmail}:${knownCode}`),
-      expiresAt: Date.now() + 10 * 60 * 1000,
-      attempts: 0,
-      locked: false
-    };
-
-    const weakRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: knownEmail, code: knownCode, newPassword: 'weak' })
-    });
-    assert.equal(weakRes.status, 400);
-
-    const okRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: knownEmail, code: knownCode, newPassword: 'NewStrong@Password1' })
-    });
-    assert.equal(okRes.status, 200);
-
-    const oldSessionCheck = await fetch(`${baseUrl}/api/auth/me`, {
-      headers: { Cookie: beforeSession.cookie }
-    });
-    assert.equal(oldSessionCheck.status, 401, 'Old session must be invalidated after password reset');
-  });
-
   test('38. Returned checkup preserves revision history, hides revisions from student, and diff helper marks changes', async () => {
     const student = await loginAs('harvey.pagtalunan@ustp.edu.ph');
     const doctor = await loginAs('dr.santos@ustp.edu.ph');
@@ -1291,18 +1207,32 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.ok(appJs.includes("e.key === 'Enter' || e.key === ' '"), 'app.js must support Enter/Space keyboard toggling');
   });
 
-  test('49. Clinic password reset flow (no SMTP): neutral message, admin ticket queue, one-time temp password, forced change at next login, and full audit trail', async () => {
+  test('49. Clinic-assisted password reset flow only: identical neutral responses, ticket only for known email with phone, /api/auth/reset-password 404, one-time temp password, forced change at next login, and full audit trail', async () => {
     const dbMod = require('../lib/db');
     const admin = await loginAs('admin.clinic@ustp.edu.ph');
     const targetEmail = 'harvey.pagtalunan@ustp.edu.ph';
     const unknownEmail = 'not.registered.user@ustp.edu.ph';
 
-    // Ensure no pre-existing pending ticket for target user
+    // Ensure no pre-existing pending tickets for test emails
     if (Array.isArray(dbMod.getDb().passwordResetTickets)) {
-      dbMod.getDb().passwordResetTickets = dbMod.getDb().passwordResetTickets.filter(t => t.email !== targetEmail);
+      dbMod.getDb().passwordResetTickets = dbMod.getDb().passwordResetTickets.filter(
+        t => t.email !== targetEmail && t.email !== unknownEmail
+      );
     }
 
-    // 1. Neutral response for registered and unregistered email mentioning email & clinic
+    // 0. Removed self-service endpoint /api/auth/reset-password must return 404
+    const removedRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: targetEmail, code: '123456', newPassword: 'Valid@Password1' })
+    });
+    assert.equal(removedRes.status, 404, '/api/auth/reset-password must no longer exist');
+
+    // Log in before reset to confirm prior session is invalidated when admin approves ticket
+    const priorSession = await loginAs(targetEmail);
+    assert.equal(priorSession.res.status, 200);
+
+    // 1. Neutral response for registered and unregistered email mentioning clinic administrator & text message
     const resKnown = await fetch(`${baseUrl}/api/auth/forgot-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1318,21 +1248,22 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     const bodyKnown = await resKnown.json();
     const bodyUnknown = await resUnknown.json();
     assert.deepEqual(bodyKnown, bodyUnknown, 'Known and unknown emails must get identical neutral response');
-    assert.match(bodyKnown.message, /submitted/i);
-    assert.match(bodyKnown.message, /email/i);
-    assert.match(bodyKnown.message, /clinic/i);
+    assert.match(bodyKnown.message, /clinic administrator/i);
+    assert.match(bodyKnown.message, /text message/i);
 
-    // 2. Admin sees pending ticket with user name, role, and timestamp
+    // 2. Admin sees pending ticket ONLY for the registered email, including name, role, email, phone, and timestamp
     const listRes = await fetch(`${baseUrl}/api/admin/password-reset-tickets`, {
       headers: { Cookie: admin.cookie }
     });
     assert.equal(listRes.status, 200);
     const tickets = await listRes.json();
     const ticket = tickets.find(t => t.email === targetEmail);
-    assert.ok(ticket, 'Admin must see pending reset ticket for user');
-    assert.ok(ticket.userName && ticket.role && ticket.requestedAt, 'Ticket must include userName, role, and requestedAt');
+    const unknownTicket = tickets.find(t => t.email === unknownEmail);
+    assert.ok(ticket, 'Admin must see pending reset ticket for known user');
+    assert.equal(unknownTicket, undefined, 'No ticket may be created for an unregistered email');
+    assert.ok(ticket.userName && ticket.role && ticket.email && ticket.phone && ticket.requestedAt, 'Ticket must include userName, role, email, phone, and requestedAt');
 
-    // 3. Admin approves ticket -> generates one-time temp password & closes ticket
+    // 3. Admin approves ticket -> generates one-time temp password, revokes prior session, & closes ticket
     const approveRes = await fetch(`${baseUrl}/api/admin/password-reset-tickets/${ticket.id}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
@@ -1343,6 +1274,12 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.ok(approveBody.temporaryPassword && approveBody.temporaryPassword.length >= 12, 'Must return a strong one-time temporary password');
     assert.equal(approveBody.shownOnce, true);
     assert.equal(approveBody.ticket.status, 'closed');
+
+    // Prior session must be revoked after admin reset
+    const oldSessionCheck = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Cookie: priorSession.cookie }
+    });
+    assert.equal(oldSessionCheck.status, 401, 'Old session must be revoked after admin password reset');
 
     // Re-approving closed ticket is rejected (password shown once only)
     const reApprove = await fetch(`${baseUrl}/api/admin/password-reset-tickets/${ticket.id}/approve`, {
@@ -1393,6 +1330,20 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     }
     const serializedLogs = JSON.stringify(logs);
     assert.ok(!serializedLogs.includes(approveBody.temporaryPassword), 'Temporary password must never appear in audit logs');
+
+    // 7. Verify removed 6-digit UI/JS/SMTP/nodemailer artifacts are cleaned up
+    const latestHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    const envEx = fs.readFileSync(path.join(__dirname, '..', '.env.example'), 'utf8');
+    assert.ok(!latestHtml.includes('forgotCodeInput'), '6-digit code input must be removed from index.html');
+    assert.ok(!latestHtml.includes('forgotStep2Form'), 'Self-service reset form must be removed from index.html');
+    assert.ok(latestHtml.includes("Verify the user's identity first, and send the temporary password only to the mobile number on file."), 'Admin ticket reminder must appear in index.html');
+    for (const fn of ['backToForgotStep1', 'toggleForgotPwdVisibility', 'updateForgotPwdChecklist', 'submitResetPasswordForm']) {
+      assert.ok(!latestApp.includes(fn), `Deleted function ${fn} must not remain in app.js`);
+    }
+    assert.equal(pkg.dependencies && pkg.dependencies.nodemailer, undefined, 'nodemailer must be removed from package.json');
+    assert.ok(!envEx.includes('SMTP_'), 'SMTP variables must be removed from .env.example');
   });
 
   test('50. Profile picture validation: accepts valid PNG/JPEG/WebP, rejects oversized/wrong-type/SVG/double-quote before mutating user, and frontend uses createElement', async () => {
@@ -1479,5 +1430,133 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
       const aRes = await fetch(`${baseUrl}${asset}`);
       assert.equal(aRes.status, 200, `Asset ${asset} must return 200`);
     }
+  });
+
+  test('53. Mobile bottom nav & desktop sidebar highlight logic (Home vs Settings vs Profile/Admin) for all roles', () => {
+    const vm = require('vm');
+    const latestHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+    assert.match(latestHtml, /data-csp-click="openCurrentDashboardHome\(\)"/, 'Mobile Home button must use openCurrentDashboardHome()');
+    assert.match(latestHtml, /data-csp-click="openCurrentDashboardSettings\(\)"/, 'Mobile Settings button must use openCurrentDashboardSettings()');
+    assert.match(latestApp, /'openCurrentDashboardHome\(\)':\s*\(\)\s*=>\s*openCurrentDashboardHome\(\)/, 'openCurrentDashboardHome() must be registered in CSP_CLICK_MAP');
+
+    // Extract the navigation & highlight functions from public/app.js and execute against a mock DOM
+    const startIdx = latestApp.indexOf('function openCurrentDashboardHome()');
+    const endIdx = latestApp.indexOf('function navigate(viewName)');
+    assert.ok(startIdx > -1 && endIdx > startIdx, 'Navigation highlight functions must exist in app.js');
+    const snippet = latestApp.slice(startIdx, endIdx);
+
+    function makeMockBtn(attrs = {}, initClasses = []) {
+      const classes = new Set(initClasses);
+      const attrMap = { ...attrs };
+      return {
+        className: initClasses.join(' '),
+        classList: {
+          toggle(cls, force) {
+            if (force === undefined) {
+              if (classes.has(cls)) classes.delete(cls);
+              else classes.add(cls);
+            } else if (force) {
+              classes.add(cls);
+            } else {
+              classes.delete(cls);
+            }
+          },
+          contains(cls) { return classes.has(cls); }
+        },
+        getAttribute(k) { return attrMap[k] !== undefined ? attrMap[k] : null; },
+        setAttribute(k, v) { attrMap[k] = String(v); }
+      };
+    }
+
+    const mobileBtns = {
+      dashboard: makeMockBtn({ 'data-view': 'dashboard' }, ['mobile-nav-btn']),
+      settings: makeMockBtn({ 'data-view': 'settings' }, ['mobile-nav-btn']),
+      profile: makeMockBtn({ 'data-view': 'profile' }, ['mobile-nav-btn']),
+      admin: makeMockBtn({ 'data-view': 'admin' }, ['mobile-nav-btn'])
+    };
+    const sidebarProfileBtn = makeMockBtn({ 'data-view': 'profile' }, ['nav-btn']);
+    const stuBtns = {
+      studentTabBtnOverview: makeMockBtn({}, ['student-subtab']),
+      studentTabBtnAnnouncements: makeMockBtn({}, ['student-subtab']),
+      studentTabBtnSettings: makeMockBtn({}, ['student-subtab'])
+    };
+    const perBtns = {
+      personnelTabBtnQueue: makeMockBtn({}, ['personnel-subtab']),
+      personnelTabBtnCertificates: makeMockBtn({}, ['personnel-subtab']),
+      personnelTabBtnAnnouncements: makeMockBtn({}, ['personnel-subtab']),
+      personnelTabBtnSettings: makeMockBtn({}, ['personnel-subtab'])
+    };
+    const adminBtns = [
+      makeMockBtn({ 'data-admin-nav': 'overview' }, ['admin-nav-item']),
+      makeMockBtn({ 'data-admin-nav': 'settings' }, ['admin-nav-item'])
+    ];
+    const idMap = { ...stuBtns, ...perBtns };
+
+    const state = {
+      currentUser: { role: 'requester' },
+      activeView: 'dashboard',
+      studentSubTab: 'overview',
+      personnelSubTab: 'queue',
+      adminSection: 'overview'
+    };
+
+    const ctx = {
+      state,
+      document: {
+        querySelectorAll(sel) {
+          if (sel === '.mobile-nav-btn') return Object.values(mobileBtns);
+          if (sel === '.nav-btn') return [sidebarProfileBtn];
+          if (sel === '.admin-nav-item') return adminBtns;
+          return [];
+        },
+        getElementById(id) { return idMap[id] || null; }
+      },
+      navigate(v) { state.activeView = v; ctx.updateSidebarNavHighlight(); ctx.updateMobileNavHighlight(); },
+      switchStudentTab(t) { state.studentSubTab = t; ctx.updateSidebarNavHighlight(); ctx.updateMobileNavHighlight(); },
+      switchPersonnelTab(t) { state.personnelSubTab = t; ctx.updateSidebarNavHighlight(); ctx.updateMobileNavHighlight(); },
+      switchAdminSection(s) { state.adminSection = s; ctx.updateSidebarNavHighlight(); ctx.updateMobileNavHighlight(); }
+    };
+    vm.runInNewContext(snippet, ctx);
+
+    const roleCases = [
+      { role: 'requester', expectedTabKey: 'studentSubTab', mainTab: 'overview' },
+      { role: 'personnel', expectedTabKey: 'personnelSubTab', mainTab: 'queue' },
+      { role: 'doctor', expectedTabKey: 'personnelSubTab', mainTab: 'queue' },
+      { role: 'admin', expectedTabKey: 'adminSection', mainTab: 'overview' }
+    ];
+
+    for (const rc of roleCases) {
+      state.currentUser = { role: rc.role };
+      ctx.openCurrentDashboardSettings();
+      assert.equal(state.activeView, 'dashboard');
+      assert.equal(state[rc.expectedTabKey], 'settings', `${rc.role} settings tab must be active`);
+      assert.equal(mobileBtns.settings.classList.contains('text-ustp-navy'), true, `${rc.role}: Settings must be highlighted`);
+      assert.equal(mobileBtns.dashboard.classList.contains('text-ustp-navy'), false, `${rc.role}: Home must NOT be highlighted on settings`);
+
+      ctx.openCurrentDashboardHome();
+      assert.equal(state.activeView, 'dashboard');
+      assert.equal(state[rc.expectedTabKey], rc.mainTab, `${rc.role} Home must reset to ${rc.mainTab}`);
+      assert.equal(mobileBtns.dashboard.classList.contains('text-ustp-navy'), true, `${rc.role}: Home must be highlighted on main tab`);
+      assert.equal(mobileBtns.settings.classList.contains('text-ustp-navy'), false, `${rc.role}: Settings must NOT be highlighted on main tab`);
+
+      // Navigating to Profile highlights Profile and clears dashboard tab highlights in both mobile nav & desktop sidebar
+      ctx.navigate('profile');
+      assert.equal(mobileBtns.profile.classList.contains('text-ustp-navy'), true, `${rc.role}: Profile must be highlighted`);
+      assert.equal(mobileBtns.dashboard.classList.contains('text-ustp-navy'), false);
+      assert.equal(mobileBtns.settings.classList.contains('text-ustp-navy'), false);
+      assert.match(sidebarProfileBtn.className, /bg-ustp-navy/, `${rc.role}: Desktop sidebar Profile must be highlighted`);
+      assert.ok(!stuBtns.studentTabBtnOverview.className.includes('bg-ustp-navy'), 'Student sidebar tab must clear active highlight on Profile');
+      assert.ok(!perBtns.personnelTabBtnQueue.className.includes('bg-ustp-navy'), 'Personnel sidebar tab must clear active highlight on Profile');
+      assert.equal(adminBtns[0].classList.contains('active'), false, 'Admin sidebar tab must clear active highlight on Profile');
+    }
+
+    // Admin view highlights Admin button only
+    state.currentUser = { role: 'admin' };
+    ctx.navigate('admin');
+    assert.equal(mobileBtns.admin.classList.contains('text-ustp-navy'), true, 'Admin button must highlight on admin view');
+    assert.equal(mobileBtns.dashboard.classList.contains('text-ustp-navy'), false);
+    assert.equal(mobileBtns.settings.classList.contains('text-ustp-navy'), false);
   });
 });

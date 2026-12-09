@@ -882,6 +882,21 @@ async function submitForcePasswordChange(e) {
 // NAVIGATION & DASHBOARD SETTINGS ROUTING
 // =========================================================================
 
+function openCurrentDashboardHome() {
+  if (!state.currentUser) {
+    navigate('auth');
+    return;
+  }
+  navigate('dashboard');
+  if (state.currentUser.role === 'requester') {
+    switchStudentTab('overview');
+  } else if (state.currentUser.role === 'personnel' || state.currentUser.role === 'doctor') {
+    switchPersonnelTab('queue');
+  } else if (state.currentUser.role === 'admin') {
+    switchAdminSection('overview');
+  }
+}
+
 function openCurrentDashboardSettings() {
   if (!state.currentUser) {
     navigate('auth');
@@ -895,6 +910,81 @@ function openCurrentDashboardSettings() {
   } else if (state.currentUser.role === 'admin') {
     switchAdminSection('settings');
   }
+}
+
+function isCurrentRoleSettingsTabActive() {
+  const role = state.currentUser && state.currentUser.role;
+  if (role === 'requester') return state.studentSubTab === 'settings';
+  if (role === 'personnel' || role === 'doctor') return state.personnelSubTab === 'settings';
+  if (role === 'admin') return state.adminSection === 'settings';
+  return false;
+}
+
+function updateMobileNavHighlight() {
+  const onDashboard = state.activeView === 'dashboard';
+  const settingsActive = onDashboard && isCurrentRoleSettingsTabActive();
+
+  document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
+    const view = btn.getAttribute('data-view');
+    let isActive = false;
+    if (view === 'settings') {
+      isActive = settingsActive;
+    } else if (view === 'dashboard') {
+      isActive = onDashboard && !settingsActive;
+    } else {
+      isActive = view === state.activeView;
+    }
+    btn.classList.toggle('text-ustp-navy', isActive);
+    btn.classList.toggle('font-bold', isActive);
+    btn.classList.toggle('text-slate-600', !isActive);
+    btn.setAttribute('aria-current', isActive ? 'page' : 'false');
+  });
+}
+
+function updateSidebarNavHighlight() {
+  const onDashboard = state.activeView === 'dashboard' || state.activeView === 'admin';
+  const role = state.currentUser && state.currentUser.role;
+
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    const view = btn.getAttribute('data-view');
+    const isActive = view === state.activeView;
+    btn.className = isActive
+      ? 'nav-btn w-full text-left px-3.5 py-2.5 rounded-xl bg-ustp-navy text-white text-xs font-bold transition flex items-center gap-2.5 shadow-sm'
+      : 'nav-btn w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-2.5';
+  });
+
+  const inactiveStuClass = 'student-subtab w-full text-left px-3.5 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 text-xs font-bold flex items-center gap-2.5 transition';
+  const activeStuClass = 'student-subtab w-full text-left px-3.5 py-2.5 rounded-xl bg-ustp-navy text-white text-xs font-bold flex items-center gap-2.5 transition shadow-sm';
+  const stuMap = {
+    overview: document.getElementById('studentTabBtnOverview'),
+    announcements: document.getElementById('studentTabBtnAnnouncements'),
+    settings: document.getElementById('studentTabBtnSettings')
+  };
+  Object.entries(stuMap).forEach(([tabKey, btn]) => {
+    if (!btn) return;
+    const isActive = onDashboard && role === 'requester' && (state.studentSubTab || 'overview') === tabKey;
+    btn.className = isActive ? activeStuClass : inactiveStuClass;
+  });
+
+  const inactivePerClass = 'personnel-subtab w-full text-left px-3.5 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 text-xs font-bold flex items-center gap-2.5 transition';
+  const activePerClass = 'personnel-subtab w-full text-left px-3.5 py-2.5 rounded-xl bg-ustp-navy text-white text-xs font-bold flex items-center gap-2.5 transition shadow-sm';
+  const perMap = {
+    queue: document.getElementById('personnelTabBtnQueue'),
+    certificates: document.getElementById('personnelTabBtnCertificates'),
+    announcements: document.getElementById('personnelTabBtnAnnouncements'),
+    settings: document.getElementById('personnelTabBtnSettings')
+  };
+  Object.entries(perMap).forEach(([tabKey, btn]) => {
+    if (!btn) return;
+    const isActive = onDashboard && (role === 'personnel' || role === 'doctor') && (state.personnelSubTab || 'queue') === tabKey;
+    btn.className = isActive ? activePerClass : inactivePerClass;
+  });
+
+  document.querySelectorAll('.admin-nav-item').forEach(btn => {
+    const target = btn.getAttribute('data-admin-nav');
+    const isActive = onDashboard && role === 'admin' && target === (state.adminSection || 'overview');
+    btn.classList.toggle('active', isActive);
+  });
 }
 
 function navigate(viewName) {
@@ -991,19 +1081,8 @@ function renderCurrentView() {
     headerBackToDash.classList.toggle('flex', showBackBtn);
   }
 
-  document.querySelectorAll('.nav-btn, .mobile-nav-btn').forEach(btn => {
-    const view = btn.getAttribute('data-view');
-    const isActive = view === state.activeView;
-    if (btn.classList.contains('nav-btn')) {
-      btn.className = isActive
-        ? 'nav-btn w-full text-left px-3.5 py-2.5 rounded-xl bg-ustp-navy text-white text-xs font-bold transition flex items-center gap-2.5 shadow-sm'
-        : 'nav-btn w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-slate-100 text-slate-700 text-xs font-bold transition flex items-center gap-2.5';
-    } else if (btn.classList.contains('mobile-nav-btn')) {
-      btn.classList.toggle('text-ustp-navy', isActive);
-      btn.classList.toggle('font-bold', isActive);
-      btn.classList.toggle('text-slate-600', !isActive);
-    }
-  });
+  updateSidebarNavHighlight();
+  updateMobileNavHighlight();
 
   if (state.activeView === 'landing') {
     if (globalAnnBar) globalAnnBar.classList.add('hidden');
@@ -1759,6 +1838,9 @@ function switchStudentTab(tab) {
     if (bOver) bOver.className = activeBtnClass;
   }
 
+  updateSidebarNavHighlight();
+  updateMobileNavHighlight();
+
   if (window.lucide) window.lucide.createIcons();
 }
 
@@ -2110,6 +2192,9 @@ function switchPersonnelTab(tab) {
     if (tQueue) { tQueue.classList.remove('hidden'); triggerSmoothEntrance(tQueue); }
     if (bQueue) bQueue.className = activeClass;
   }
+
+  updateSidebarNavHighlight();
+  updateMobileNavHighlight();
 
   if (window.lucide) window.lucide.createIcons();
 }
@@ -4181,6 +4266,9 @@ function switchAdminSection(sectionName) {
   else if (sectionName === 'announcements') renderAdminAnnouncementsSection();
   else if (sectionName === 'settings') renderAdminSettingsSection();
 
+  updateSidebarNavHighlight();
+  updateMobileNavHighlight();
+
   if (window.lucide) window.lucide.createIcons();
 }
 
@@ -4229,6 +4317,7 @@ function renderAdminResetTickets() {
     : tickets.map(t => {
         const roleLabel = formatRoleLabelForTicket(t.role);
         const timeStr = t.requestedAt ? new Date(t.requestedAt).toLocaleString() : 'Just now';
+        const phoneDisplay = t.phone ? t.phone : 'No mobile number on file';
         return `
           <div class="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div class="min-w-0">
@@ -4237,7 +4326,8 @@ function renderAdminResetTickets() {
                 <span class="px-2 py-0.5 rounded-full bg-white border border-amber-200 text-amber-800 text-[10px] font-bold uppercase">${escHtml(roleLabel)}</span>
                 <span class="text-[11px] text-slate-500 font-mono">${escHtml(timeStr)}</span>
               </div>
-              <div class="text-[11px] text-slate-600 mt-0.5 truncate">${escHtml(t.email || '')} • Ticket <span class="font-mono">${escHtml(t.id)}</span></div>
+              <div class="text-[11px] text-slate-600 mt-0.5 break-all">${escHtml(t.email || '')} • Ticket <span class="font-mono">${escHtml(t.id)}</span></div>
+              <div class="text-[11px] text-slate-700 mt-0.5 font-semibold">Mobile on file: <span class="font-mono text-ustp-navy">${escHtml(phoneDisplay)}</span></div>
             </div>
             <button type="button" data-fn="approveClinicResetTicket" data-a1="${escHtml(t.id)}"
               class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex-shrink-0 shadow-sm transition">
@@ -4272,7 +4362,8 @@ async function approveClinicResetTicket(ticketId) {
     const subEl = document.getElementById('adminTempPwdSubtitle');
     if (valEl) valEl.textContent = data.temporaryPassword || '';
     if (subEl && data.ticket) {
-      subEl.textContent = `Account: ${data.ticket.userName} (${formatRoleLabelForTicket(data.ticket.role)}) • Ticket ${data.ticket.id} closed`;
+      const phoneText = data.ticket.phone ? ` • Mobile: ${data.ticket.phone}` : '';
+      subEl.textContent = `Account: ${data.ticket.userName} (${formatRoleLabelForTicket(data.ticket.role)})${phoneText} • Ticket ${data.ticket.id} closed`;
     }
     document.getElementById('adminTempPasswordModal')?.classList.remove('hidden');
     if (window.lucide) window.lucide.createIcons();
@@ -5005,8 +5096,8 @@ async function openAdminResetPasswordModal(userId) {
           listEl.innerHTML = tickets.map(t => `
             <div class="p-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
               <div class="min-w-0">
-                <div class="font-bold text-slate-800 truncate">${escHtml(t.userName)}</div>
-                <div class="text-[10px] text-slate-500 truncate">${escHtml(t.email)} • ${escHtml(t.type)}</div>
+                <div class="font-bold text-slate-800 truncate">${escHtml(t.userName)} (${escHtml(formatRoleLabelForTicket(t.role))})</div>
+                <div class="text-[10px] text-slate-500 truncate">${escHtml(t.email)} • ${escHtml(t.phone || 'No mobile on file')}</div>
               </div>
               <button type="button" data-fn="openAdminResetPasswordModal" data-a1="${escHtml(t.userId)}"
                 class="px-2 py-1 rounded bg-amber-100 text-amber-800 font-bold text-[10px] flex-shrink-0">Select</button>
@@ -5022,61 +5113,22 @@ async function openAdminResetPasswordModal(userId) {
 }
 
 // =========================================================================
-// FORGOT PASSWORD & SELF-SERVICE RESET FLOW
+// FORGOT PASSWORD — CLINIC-ASSISTED RESET REQUEST FLOW
 // =========================================================================
-let _forgotResetEmail = '';
 
 function openForgotPasswordModal() {
-  _forgotResetEmail = (document.getElementById('loginEmail')?.value || '').trim();
+  const prefillEmail = (document.getElementById('loginEmail')?.value || '').trim();
   const emailInput = document.getElementById('forgotEmailInput');
-  if (emailInput) emailInput.value = _forgotResetEmail;
+  if (emailInput) emailInput.value = prefillEmail;
   document.getElementById('forgotStep1Form')?.classList.remove('hidden');
-  document.getElementById('forgotStep2Form')?.classList.add('hidden');
+  document.getElementById('forgotStep2Confirmation')?.classList.add('hidden');
   document.getElementById('forgotStep1Error')?.classList.add('hidden');
-  document.getElementById('forgotStep2Error')?.classList.add('hidden');
-  document.getElementById('forgotCodeInput').value = '';
-  document.getElementById('forgotNewPwdInput').value = '';
-  document.getElementById('forgotConfirmPwdInput').value = '';
-  updateForgotPwdChecklist();
   document.getElementById('forgotPasswordModal')?.classList.remove('hidden');
-  lucide.createIcons();
+  if (window.lucide) lucide.createIcons();
 }
 
 function closeForgotPasswordModal() {
   document.getElementById('forgotPasswordModal')?.classList.add('hidden');
-}
-
-function backToForgotStep1() {
-  document.getElementById('forgotStep2Form')?.classList.add('hidden');
-  document.getElementById('forgotStep1Form')?.classList.remove('hidden');
-}
-
-function toggleForgotPwdVisibility() {
-  const inp = document.getElementById('forgotNewPwdInput');
-  const conf = document.getElementById('forgotConfirmPwdInput');
-  const btn = document.getElementById('btnToggleForgotPwd');
-  if (!inp) return;
-  const isPwd = inp.type === 'password';
-  inp.type = isPwd ? 'text' : 'password';
-  if (conf) conf.type = isPwd ? 'text' : 'password';
-  if (btn) btn.textContent = isPwd ? 'Hide' : 'Show';
-}
-
-function updateForgotPwdChecklist() {
-  const val = document.getElementById('forgotNewPwdInput')?.value || '';
-  const rules = [
-    ['chkLen', val.length >= 8, 'At least 8 characters'],
-    ['chkUpper', /[A-Z]/.test(val), 'At least 1 uppercase letter (A-Z)'],
-    ['chkLower', /[a-z]/.test(val), 'At least 1 lowercase letter (a-z)'],
-    ['chkNum', /[0-9]/.test(val), 'At least 1 number (0-9)'],
-    ['chkSym', /[^A-Za-z0-9]/.test(val), 'At least 1 symbol (!@#$%^&*)']
-  ];
-  for (const [id, ok, label] of rules) {
-    const el = document.getElementById(id);
-    if (!el) continue;
-    el.textContent = `${ok ? '✓' : '○'} ${label}`;
-    el.className = ok ? 'text-emerald-700 font-semibold' : 'text-slate-500';
-  }
 }
 
 async function submitForgotPasswordEmail(e) {
@@ -5101,13 +5153,12 @@ async function submitForgotPasswordEmail(e) {
       }
       return;
     }
-    _forgotResetEmail = email;
     const notice = document.getElementById('forgotNeutralNotice');
     if (notice && data.message) {
       notice.textContent = data.message;
     }
     document.getElementById('forgotStep1Form')?.classList.add('hidden');
-    document.getElementById('forgotStep2Form')?.classList.remove('hidden');
+    document.getElementById('forgotStep2Confirmation')?.classList.remove('hidden');
   } catch (_) {
     if (errEl) {
       errEl.textContent = 'Network error. Please try again.';
@@ -5115,52 +5166,6 @@ async function submitForgotPasswordEmail(e) {
     }
   } finally {
     setButtonLoading('btnForgotSendCode', false);
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function submitResetPasswordForm(e) {
-  e.preventDefault();
-  const code = (document.getElementById('forgotCodeInput')?.value || '').trim();
-  const newPassword = document.getElementById('forgotNewPwdInput')?.value || '';
-  const confirmPassword = document.getElementById('forgotConfirmPwdInput')?.value || '';
-  const errEl = document.getElementById('forgotStep2Error');
-  const btn = document.getElementById('btnResetPasswordSubmit');
-  if (errEl) errEl.classList.add('hidden');
-
-  if (newPassword !== confirmPassword) {
-    if (errEl) {
-      errEl.textContent = 'New password and confirmation do not match.';
-      errEl.classList.remove('hidden');
-    }
-    return;
-  }
-
-  if (btn) btn.disabled = true;
-  setButtonLoading('btnResetPasswordSubmit', true);
-  try {
-    const res = await fetch(`${API_BASE}/auth/reset-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: _forgotResetEmail, code, newPassword })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      if (errEl) {
-        errEl.textContent = data.error || 'Password reset failed.';
-        errEl.classList.remove('hidden');
-      }
-      return;
-    }
-    closeForgotPasswordModal();
-    showToast(data.message || 'Password reset successfully! Please sign in.', 'success');
-  } catch (_) {
-    if (errEl) {
-      errEl.textContent = 'Network error. Please try again.';
-      errEl.classList.remove('hidden');
-    }
-  } finally {
-    setButtonLoading('btnResetPasswordSubmit', false);
     if (btn) btn.disabled = false;
   }
 }
@@ -6947,6 +6952,7 @@ function initCspEventDelegation() {
     "document.getElementById('profilePicInput')?.click()": () => document.getElementById('profilePicInput')?.click(),
     "clearSignatureCanvas('profSignatureCanvas')": () => clearSignatureCanvas('profSignatureCanvas'),
     'saveDrawnProfileSignature()': () => saveDrawnProfileSignature(),
+    'openCurrentDashboardHome()': () => openCurrentDashboardHome(),
     'openCurrentDashboardSettings()': () => openCurrentDashboardSettings(),
     'handleFabClick()': () => handleFabClick(),
     "navigate('admin')": () => navigate('admin'),
@@ -6974,8 +6980,6 @@ function initCspEventDelegation() {
     "document.getElementById('forcePasswordChangeModal').classList.add('hidden')": () => document.getElementById('forcePasswordChangeModal')?.classList.add('hidden'),
     'openForgotPasswordModal()': () => openForgotPasswordModal(),
     'closeForgotPasswordModal()': () => closeForgotPasswordModal(),
-    'backToForgotStep1()': () => backToForgotStep1(),
-    'toggleForgotPwdVisibility()': () => toggleForgotPwdVisibility(),
     'closeAdminTempPasswordModal()': () => closeAdminTempPasswordModal(),
     'copyAdminTempPassword()': () => copyAdminTempPassword()
   };
@@ -7002,7 +7006,6 @@ function initCspEventDelegation() {
     'renderAdminUsersTable()': () => renderAdminUsersTable(),
     'renderAdminAuditLogsTable()': () => renderAdminAuditLogsTable(),
     'renderAdminDataRecordsTable()': () => renderAdminDataRecordsTable(),
-    'updateForgotPwdChecklist()': () => updateForgotPwdChecklist(),
     'onDocCertSearchInput()': () => onDocCertSearchInput()
   };
 
@@ -7023,8 +7026,7 @@ function initCspEventDelegation() {
     'submitAdminPasswordReset(event)': (e) => submitAdminPasswordReset(e),
     'submitAdminRecordForm(event)': (e) => submitAdminRecordForm(e),
     'submitForcePasswordChange(event)': (e) => submitForcePasswordChange(e),
-    'submitForgotPasswordEmail(event)': (e) => submitForgotPasswordEmail(e),
-    'submitResetPasswordForm(event)': (e) => submitResetPasswordForm(e)
+    'submitForgotPasswordEmail(event)': (e) => submitForgotPasswordEmail(e)
   };
 
   const DYNAMIC_FN_MAP = {

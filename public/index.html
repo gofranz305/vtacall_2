@@ -1829,8 +1829,11 @@
                       <span>Pending Clinic Password Reset Tickets</span>
                       <span id="adminOverviewResetTicketsCount" class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">0</span>
                     </h2>
-                    <p class="text-xs text-slate-500">Users requesting a clinic-assisted reset. Resetting generates a one-time temporary password and closes the ticket.</p>
+                    <p class="text-xs text-slate-500">Users requesting a clinic-assisted password reset. Resetting generates a one-time temporary password and closes the ticket.</p>
                   </div>
+                </div>
+                <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-medium">
+                  Verify the user's identity first, and send the temporary password only to the mobile number on file.
                 </div>
                 <div id="adminOverviewResetTicketsList" class="space-y-2 text-xs"></div>
               </div>
@@ -1869,6 +1872,9 @@
                     </h2>
                     <p class="text-xs text-slate-500">Approve a pending ticket to generate a one-time temporary password (shown once) and force password change at next login.</p>
                   </div>
+                </div>
+                <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 font-medium">
+                  Verify the user's identity first, and send the temporary password only to the mobile number on file.
                 </div>
                 <div id="adminUsersResetTicketsList" class="space-y-2 text-xs"></div>
               </div>
@@ -3016,7 +3022,7 @@
   <!-- ==================== MOBILE BOTTOM NAVIGATION BAR ==================== -->
   <nav id="bottomNav"
     class="md:hidden fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2 flex items-center justify-around z-40 shadow-lg">
-    <button data-csp-click="navigate('dashboard')"
+    <button data-csp-click="openCurrentDashboardHome()"
       class="mobile-nav-btn flex flex-col items-center text-slate-600 hover:text-ustp-navy text-[10px] font-semibold"
       data-view="dashboard">
       <i data-lucide="home" class="w-5 h-5 mb-0.5"></i>
@@ -4124,9 +4130,9 @@
         </button>
       </div>
 
-      <!-- Step 1: Request Code -->
+      <!-- Step 1: Request Clinic Password Reset -->
       <form id="forgotStep1Form" data-csp-submit="submitForgotPasswordEmail(event)" class="mt-4 space-y-3.5 text-xs">
-        <p class="text-slate-600">Enter your email address to submit a password reset request. Check your email for a 6-digit reset code or contact the clinic for assistance.</p>
+        <p class="text-slate-600">Enter your registered email address to request a password reset from the clinic administrator. Once verified, a temporary password will be sent to your registered mobile number by text message.</p>
         <div>
           <label class="block font-bold text-slate-700 mb-1">Email Address</label>
           <input type="email" id="forgotEmailInput" placeholder="your.name@ustp.edu.ph"
@@ -4138,52 +4144,23 @@
             class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold">Cancel</button>
           <button type="submit" id="btnForgotSendCode"
             class="px-5 py-2.5 rounded-xl bg-ustp-navy hover:bg-ustp-navyLight text-white font-bold shadow-sm transition">
-            Send Reset Code
+            Request Password Reset
           </button>
         </div>
       </form>
 
-      <!-- Step 2 & 3: Neutral confirmation + 6-digit code & new password -->
-      <form id="forgotStep2Form" data-csp-submit="submitResetPasswordForm(event)" class="hidden mt-4 space-y-3.5 text-xs">
-        <div id="forgotNeutralNotice" class="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl p-3 font-medium">
-          Your password reset request has been submitted. If this email is registered, please check your email for a reset code or contact the clinic for assistance.
+      <!-- Step 2: Neutral Confirmation Panel -->
+      <div id="forgotStep2Confirmation" class="hidden mt-4 space-y-4 text-xs">
+        <div id="forgotNeutralNotice" class="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl p-3.5 font-medium leading-relaxed">
+          Your password reset request has been sent to the clinic administrator. If this email is registered, a temporary password will be sent to your registered mobile number by text message.
         </div>
-        <div>
-          <label class="block font-bold text-slate-700 mb-1">6-Digit Reset Code</label>
-          <input type="text" id="forgotCodeInput" inputmode="numeric" maxlength="6" placeholder="123456"
-            class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono tracking-widest" required>
-        </div>
-        <div>
-          <label class="block font-bold text-slate-700 mb-1">New Password</label>
-          <div class="relative">
-            <input type="password" id="forgotNewPwdInput" data-csp-input="updateForgotPwdChecklist()" placeholder="Create a strong password"
-              class="w-full px-3 py-2 pr-16 bg-slate-50 border border-slate-200 rounded-xl" required>
-            <button type="button" id="btnToggleForgotPwd" data-csp-click="toggleForgotPwdVisibility()"
-              class="absolute right-2.5 top-2 text-[11px] font-bold text-ustp-blue">Show</button>
-          </div>
-          <ul id="forgotPwdChecklist" class="mt-2 space-y-1 text-[11px] text-slate-500">
-            <li id="chkLen">○ At least 8 characters</li>
-            <li id="chkUpper">○ At least 1 uppercase letter (A-Z)</li>
-            <li id="chkLower">○ At least 1 lowercase letter (a-z)</li>
-            <li id="chkNum">○ At least 1 number (0-9)</li>
-            <li id="chkSym">○ At least 1 symbol (!@#$%^&amp;*)</li>
-          </ul>
-        </div>
-        <div>
-          <label class="block font-bold text-slate-700 mb-1">Confirm New Password</label>
-          <input type="password" id="forgotConfirmPwdInput" placeholder="Re-enter new password"
-            class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl" required>
-        </div>
-        <div id="forgotStep2Error" class="hidden bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-3 py-2 font-medium"></div>
-        <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-          <button type="button" data-csp-click="backToForgotStep1()"
-            class="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold">Back</button>
-          <button type="submit" id="btnResetPasswordSubmit"
+        <div class="flex items-center justify-end pt-2 border-t border-slate-100">
+          <button type="button" id="btnForgotDone" data-csp-click="closeForgotPasswordModal()"
             class="px-5 py-2.5 rounded-xl bg-ustp-navy hover:bg-ustp-navyLight text-white font-bold shadow-sm transition">
-            Reset Password
+            Done
           </button>
         </div>
-      </form>
+      </div>
     </div>
   </div>
 
@@ -4207,7 +4184,7 @@
       </div>
       <div class="mt-4 space-y-3 text-xs">
         <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3 font-medium">
-          <strong>Shown once only:</strong> Copy and share this temporary password securely with the user. It will not be shown again, and the user will be forced to change it on their next login.
+          <strong>Shown once only:</strong> Verify the user's identity first, and send this temporary password by text message only to the mobile number on file. It will not be shown again, and the user will be forced to change it on their next login.
         </div>
         <div class="p-3.5 rounded-xl bg-slate-900 text-amber-300 font-mono text-base font-bold tracking-wider flex items-center justify-between gap-2">
           <span id="adminTempPwdValue" class="select-all break-all"></span>
