@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: vitacall-ustp-villanueva
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: FIREBASE_SYNC_ENABLED
+        value: "false"
+      - key: BOOTSTRAP_ADMIN_NAME
+        value: Clinic Director
+      - key: VITACALL_JWT_SECRET
+        sync: false
+      - key: VITACALL_ENCRYPTION_KEY
+        sync: false
+      - key: VITACALL_HMAC_KEY
+        sync: false
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false

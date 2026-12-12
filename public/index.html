@@ -1616,8 +1616,8 @@
       <!-- ==================== VIEW 3: COMPREHENSIVE ADMIN DASHBOARD & SYSTEM MANAGEMENT ==================== -->
       <section id="viewAdminDashboard" class="space-y-6 hidden">
         <!-- Top Admin Banner -->
-        <div
-          class="no-print bg-gradient-to-r from-indigo-950 via-slate-900 to-ustp-navy text-white rounded-2xl p-5 sm:p-6 shadow-lg flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div id="adminTopBanner"
+          class="no-print bg-gradient-to-r from-indigo-950 via-slate-900 to-ustp-navy text-white rounded-2xl p-5 sm:p-6 shadow-lg">
           <div>
             <div
               class="flex flex-wrap items-center gap-2 text-indigo-300 text-xs font-bold tracking-wide uppercase mb-1">
@@ -1635,27 +1635,6 @@
               System Management</h1>
             <p class="text-slate-300 text-xs sm:text-sm mt-0.5">Comprehensive Administration, User &amp; Role
               Management, Real-Time Analytics, Security Monitoring &amp; Tamper-Proof Audit Trail</p>
-          </div>
-
-          <!-- Quick Actions in Header -->
-          <div class="flex flex-wrap items-center gap-2">
-            <button data-csp-click="openAdminUserModal()"
-              class="bg-ustp-gold hover:bg-amber-400 text-slate-950 px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition shadow-sm">
-              <i data-lucide="user-plus" class="w-4 h-4"></i>
-              <span>+ New User</span>
-            </button>
-            <button data-csp-click="exportDatabaseBackup()"
-              class="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition">
-              <i data-lucide="download" class="w-4 h-4 text-emerald-400"></i>
-              <span>Export DB Backup</span>
-            </button>
-            <label
-              class="bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer">
-              <i data-lucide="upload" class="w-4 h-4 text-amber-400"></i>
-              <span>Restore DB</span>
-              <input type="file" id="dbRestoreInput" accept=".json" data-csp-change="restoreDatabaseBackup(event)"
-                class="hidden">
-            </label>
           </div>
         </div>
 
@@ -1899,7 +1878,7 @@
                     <button data-csp-click="openAdminUserModal()"
                       class="px-4 py-2 rounded-xl bg-ustp-navy hover:bg-ustp-navyLight text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition">
                       <i data-lucide="user-plus" class="w-4 h-4 text-ustp-goldLight"></i>
-                      <span>Create User Account</span>
+                      <span>+ New User</span>
                     </button>
                   </div>
                 </div>
@@ -2320,6 +2299,13 @@
                       <i data-lucide="download" class="w-4 h-4"></i>
                       <span>Download Full JSON Backup</span>
                     </button>
+                    <label
+                      class="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition cursor-pointer">
+                      <i data-lucide="upload" class="w-4 h-4"></i>
+                      <span>Restore DB</span>
+                      <input type="file" id="dbRestoreInput" accept=".json" data-csp-change="restoreDatabaseBackup(event)"
+                        class="hidden">
+                    </label>
                   </div>
                 </div>
 
@@ -2423,9 +2409,11 @@
                         <label class="block font-bold text-slate-700 mb-1">Target Audience</label>
                         <select id="annTargetRole"
                           class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold">
-                          <option value="all">🌐 All Users (Public, Students &amp; Personnel)</option>
+                          <option value="all">🌐 All Users (Public, Students &amp; Staff)</option>
                           <option value="requester">🎓 Students Only</option>
-                          <option value="personnel">🩺 Health Personnel Only</option>
+                          <option value="personnel">🩺 Campus Nurses Only</option>
+                          <option value="doctor">👨‍⚕️ Campus Doctors Only</option>
+                          <option value="admin">🛡️ Administrators Only</option>
                         </select>
                       </div>
                       <div>

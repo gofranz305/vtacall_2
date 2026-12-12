@@ -40,23 +40,43 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false
 }));
 
-// Restricted CORS (LAN private IPv4 / localhost allowed ONLY outside production)
-const allowedOrigins = CORS_ORIGIN
+// Restricted CORS (LAN private IPv4 / localhost allowed ONLY outside production;
+// in production, allows explicit CORS_ORIGIN, platform URL env vars, or exact same-origin requests when CORS_ORIGIN is unset)
+const explicitCorsOrigins = CORS_ORIGIN
   ? CORS_ORIGIN.split(',').map(s => s.trim()).filter(Boolean)
-  : ['http://localhost:3000', 'http://127.0.0.1:3000'];
+  : [];
 
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin)) {
-      return callback(null, true);
+const platformOrigins = [
+  process.env.RENDER_EXTERNAL_URL,
+  process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '',
+  process.env.FLY_APP_NAME ? `https://${process.env.FLY_APP_NAME}.fly.dev` : ''
+].filter(Boolean);
+
+const allowedOrigins = explicitCorsOrigins.length > 0
+  ? [...new Set([...explicitCorsOrigins, ...platformOrigins])]
+  : [...new Set(['http://localhost:3000', 'http://127.0.0.1:3000', ...platformOrigins])];
+
+app.use(cors((req, callback) => {
+  const origin = req.headers && req.headers.origin;
+  if (!origin) return callback(null, { origin: true, credentials: true });
+
+  if (allowedOrigins.includes(origin)) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  const host = req.get && req.get('host');
+  if (explicitCorsOrigins.length === 0 && host) {
+    const sameOriginUrl = `${req.protocol || 'http'}://${host}`;
+    if (origin === sameOriginUrl) {
+      return callback(null, { origin: true, credentials: true });
     }
-    if (!IS_PROD && /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin)) {
-      return callback(null, true);
-    }
-    return callback(new Error('CORS origin not allowed'));
-  },
-  credentials: true
+  }
+
+  if (!IS_PROD && /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?$/.test(origin)) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  return callback(new Error('CORS origin not allowed'));
 }));
 
 // Reduced body size limit (2 MB)
@@ -92,6 +112,11 @@ const verifyLimiter = rateLimit({
 
 app.use('/api/', apiLimiter);
 app.use('/api/', csrfProtection);
+
+// Health check endpoint for cloud hosts (Render, Railway, Fly.io)
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', env: NODE_ENV, uptime: Math.floor(process.uptime()) });
+});
 
 // Static Frontend
 app.use(express.static(path.join(__dirname, 'public')));

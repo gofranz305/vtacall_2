@@ -1,7 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+
+// Isolate all tests in a fresh temporary data directory so npm test never touches real data/
+const testDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vitacall-test-'));
+process.env.VITACALL_DATA_DIR = testDataDir;
+process.on('exit', () => {
+  try {
+    fs.rmSync(testDataDir, { recursive: true, force: true });
+  } catch (_) {}
+});
 
 const serverPath = path.join(__dirname, '..', 'server.js');
 const appJsPath = path.join(__dirname, '..', 'public', 'app.js');
@@ -260,21 +270,16 @@ test('Rule 25: Sensitive medical fields are AES-256-GCM encrypted at rest', () =
   assert.equal(app.decryptField(encrypted), sampleDiagnosis, 'decryptField must restore original plaintext');
 
   // Verify on-disk database file stores encrypted sensitive fields at rest
-  const rawDiskDb = fs.readFileSync(path.join(__dirname, '..', 'data', 'vitacall-db.json'), 'utf8');
+  const rawDiskDb = fs.readFileSync(path.join(testDataDir, 'vitacall-db.json'), 'utf8');
   assert.match(rawDiskDb, /ENC:v1:/, 'vitacall-db.json on disk must store sensitive medical fields encrypted at rest');
 });
 
 // 26+. Behavioral HTTP Security & Workflow Integration Tests
 test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
-  const dbFilePath = path.join(__dirname, '..', 'data', 'vitacall-db.json');
-  let originalDbBackup = null;
   let server;
   let baseUrl;
 
   test.before(async () => {
-    if (fs.existsSync(dbFilePath)) {
-      originalDbBackup = fs.readFileSync(dbFilePath);
-    }
     const app = require('../server.js');
     await new Promise((resolve) => {
       server = app.listen(0, '127.0.0.1', () => {
@@ -289,9 +294,9 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
-    if (originalDbBackup) {
-      fs.writeFileSync(dbFilePath, originalDbBackup);
-    }
+    try {
+      fs.rmSync(testDataDir, { recursive: true, force: true });
+    } catch (_) {}
   });
 
   async function loginAs(email, password = 'password123') {
@@ -906,14 +911,14 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.equal(backup.data, undefined, 'Metadata must never include inline snapshot data');
 
     // Verify vitacall-db.json on disk has no plaintext diagnosis/medication and no "data" inside backups
-    const rawMainDb = fs.readFileSync(path.join(__dirname, '..', 'data', 'vitacall-db.json'), 'utf8');
+    const rawMainDb = fs.readFileSync(path.join(testDataDir, 'vitacall-db.json'), 'utf8');
     const parsedMainDb = JSON.parse(rawMainDb);
     assert.ok(parsedMainDb.backups.every(b => b.data === undefined), 'vitacall-db.json backups must not have inline data field');
     assert.ok(!rawMainDb.includes('Acute Viral Febrile Illness'), 'vitacall-db.json must not contain plaintext diagnosis');
     assert.ok(!rawMainDb.includes('Paracetamol 500mg'), 'vitacall-db.json must not contain plaintext medication');
 
     // Verify standalone backup file is encrypted and contains no readable names
-    const backupFilePath = path.join(__dirname, '..', 'data', 'backups', backup.fileName);
+    const backupFilePath = path.join(testDataDir, 'backups', backup.fileName);
     assert.ok(fs.existsSync(backupFilePath), 'Encrypted backup file must exist in data/backups/');
     const rawBackupContent = fs.readFileSync(backupFilePath, 'utf8');
     assert.ok(rawBackupContent.startsWith('VCBKP:v1:'), 'Backup file must use VCBKP:v1 AES-256-GCM format');
@@ -1064,7 +1069,7 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
       assert.equal(secondBoot.created, false);
 
       // Temporary password is not in DB in plain text or in audit logs
-      const rawDisk = fs.readFileSync(path.join(__dirname, '..', 'data', 'vitacall-db.json'), 'utf8');
+      const rawDisk = fs.readFileSync(path.join(testDataDir, 'vitacall-db.json'), 'utf8');
       assert.ok(!rawDisk.includes(firstBoot.tempPassword), 'Temporary password must never appear in vitacall-db.json or auditLogs');
 
       // Login with temp password works, but other endpoints return 403 PASSWORD_CHANGE_REQUIRED
@@ -1558,5 +1563,277 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.equal(mobileBtns.admin.classList.contains('text-ustp-navy'), true, 'Admin button must highlight on admin view');
     assert.equal(mobileBtns.dashboard.classList.contains('text-ustp-navy'), false);
     assert.equal(mobileBtns.settings.classList.contains('text-ustp-navy'), false);
+  });
+
+  test('54. Admin banner contains no user/backup buttons; + New User is only in Users section, Export & Restore DB are only in Data section', () => {
+    const latestHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+
+    const adminStart = latestHtml.indexOf('<section id="viewAdminDashboard"');
+    const overviewStart = latestHtml.indexOf('<div id="adminSectionOverview"');
+    const usersStart = latestHtml.indexOf('<div id="adminSectionUsers"');
+    const logsStart = latestHtml.indexOf('<div id="adminSectionLogs"');
+    const dataStart = latestHtml.indexOf('<div id="adminSectionData"');
+    const annStart = latestHtml.indexOf('<div id="adminSectionAnnouncements"');
+    assert.ok(adminStart > 0 && overviewStart > adminStart && usersStart > overviewStart && logsStart > usersStart && dataStart > logsStart && annStart > dataStart);
+
+    const bannerSlice = latestHtml.slice(adminStart, overviewStart);
+    const usersSlice = latestHtml.slice(usersStart, logsStart);
+    const dataSlice = latestHtml.slice(dataStart, annStart);
+
+    for (const forbidden of ['openAdminUserModal', 'exportDatabaseBackup', 'restoreDatabaseBackup', 'dbRestoreInput']) {
+      assert.ok(!bannerSlice.includes(forbidden), `Shared admin top banner must not contain ${forbidden}`);
+    }
+
+    const userModalMatches = [...latestHtml.matchAll(/openAdminUserModal\(\)/g)];
+    assert.equal(userModalMatches.length, 1, 'openAdminUserModal() must appear exactly once in index.html');
+    assert.ok(usersSlice.includes('openAdminUserModal()'), '+ New User must live inside #adminSectionUsers');
+
+    const exportMatches = [...latestHtml.matchAll(/exportDatabaseBackup\(\)/g)];
+    assert.equal(exportMatches.length, 1, 'exportDatabaseBackup() must appear exactly once (no duplicate Export button)');
+    assert.ok(dataSlice.includes('exportDatabaseBackup()'), 'Export DB Backup must live inside #adminSectionData');
+
+    const restoreIdMatches = [...latestHtml.matchAll(/id="dbRestoreInput"/g)];
+    const restoreFnMatches = [...latestHtml.matchAll(/restoreDatabaseBackup\(event\)/g)];
+    assert.equal(restoreIdMatches.length, 1, 'id="dbRestoreInput" must appear exactly once');
+    assert.equal(restoreFnMatches.length, 1, 'restoreDatabaseBackup(event) must appear exactly once');
+    assert.ok(dataSlice.includes('id="dbRestoreInput"'), 'Restore DB input must live inside #adminSectionData');
+  });
+
+  test('55. Certificate lookup by id & verificationCode, student isolation (403 for others), real Request History ref, no demo fallback, and off-screen #certPaper PDF clone', async () => {
+    const student1 = await loginAs('jelly.maniscan@ustp.edu.ph');
+    const student2 = await loginAs('franz.go@ustp.edu.ph');
+    const doctor = await loginAs('dr.santos@ustp.edu.ph');
+    const nurse = await loginAs('nurse.sarah@ustp.edu.ph');
+
+    // Create -> assign -> nurse checkup -> doctor sign to produce a real signed certificate
+    const rRes = await fetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: student1.cookie, 'X-CSRF-Token': student1.csrfToken },
+      body: JSON.stringify({ symptoms: ['Cough'], urgency: 'normal', boardingHouse: 'Villa Rosa' })
+    });
+    assert.equal(rRes.status, 201);
+    const createdReqJson = await rRes.json();
+    const reqObj = createdReqJson.request || createdReqJson;
+
+    const aRes = await fetch(`${baseUrl}/api/requests/${reqObj.id}/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
+      body: JSON.stringify({ nurseId: 'usr_nurse1' })
+    });
+    assert.equal(aRes.status, 200);
+
+    for (const st of ['en_route', 'in_progress']) {
+      await fetch(`${baseUrl}/api/requests/${reqObj.id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+        body: JSON.stringify({ status: st })
+      });
+    }
+    await fetch(`${baseUrl}/api/requests/${reqObj.id}/clinical-record`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      body: JSON.stringify({
+        vitalSigns: { bp: '120/80', temp: '37.2', pulse: '76', spo2: '99' },
+        symptomsObserved: 'Mild cough',
+        nurseNotes: 'Stable vitals'
+      })
+    });
+    const signRes = await fetch(`${baseUrl}/api/requests/${reqObj.id}/doctor-validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
+      body: JSON.stringify({
+        diagnosis: 'Mild Acute Bronchitis',
+        prescribedMedication: 'Warm fluids and rest',
+        excusedDates: 'Dec 10-11, 2026',
+        doctorSignature: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      })
+    });
+    assert.equal(signRes.status, 200);
+    const signedCert = (await signRes.json()).certificate;
+    assert.ok(signedCert.id && signedCert.verificationCode && signedCert.qrCodeDataUrl && signedCert.doctorSignature);
+
+    // Owner student can fetch by certificate ID AND by verificationCode (case-insensitive)
+    const byIdRes = await fetch(`${baseUrl}/api/certificates/${encodeURIComponent(signedCert.id)}`, {
+      headers: { Cookie: student1.cookie }
+    });
+    assert.equal(byIdRes.status, 200);
+    const byIdBody = await byIdRes.json();
+    assert.equal(byIdBody.id, signedCert.id);
+
+    const byCodeRes = await fetch(`${baseUrl}/api/certificates/${encodeURIComponent(signedCert.verificationCode.toLowerCase())}`, {
+      headers: { Cookie: student1.cookie }
+    });
+    assert.equal(byCodeRes.status, 200);
+    const byCodeBody = await byCodeRes.json();
+    assert.equal(byCodeBody.verificationCode, signedCert.verificationCode);
+
+    // Another student CANNOT fetch student1's certificate (403)
+    const otherRes = await fetch(`${baseUrl}/api/certificates/${encodeURIComponent(signedCert.verificationCode)}`, {
+      headers: { Cookie: student2.cookie }
+    });
+    assert.equal(otherRes.status, 403, 'Student must not access another student certificate');
+
+    // Frontend checks: real Request History ref, no demo fallback, no undefined loadImageAsync, off-screen #certPaper clone
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    assert.ok(latestApp.includes('function resolveCertificateRefForRequest('), 'app.js must resolve real certificate ref for requests');
+    assert.ok(!latestApp.includes("r.certificateId || 'USTP-VC-98421'"), 'Request History must not use hardcoded fake USTP-VC-98421 fallback');
+    assert.ok(!latestApp.includes('loadImageAsync('), 'Broken loadImageAsync call must be removed');
+    assert.ok(latestApp.includes("document.getElementById('certPaper')"), 'downloadCertificatePdf must target #certPaper');
+    assert.ok(latestApp.includes("offscreenHost.style.left = '-10000px'"), 'downloadCertificatePdf must render from a visible off-screen clone');
+
+    // Verify fetchCertificateRecord no longer returns a hardcoded Harvey demo fallback
+    const fetchFnStart = latestApp.indexOf('async function fetchCertificateRecord(');
+    const fetchFnEnd = latestApp.indexOf('function populateCertificateDOM(');
+    const fetchFnBody = latestApp.slice(fetchFnStart, fetchFnEnd);
+    assert.ok(!fetchFnBody.includes('CERT-USTP-2026-001'), 'fetchCertificateRecord must not return hardcoded demo certificate');
+    assert.ok(fetchFnBody.includes('console.error('), 'fetchCertificateRecord must log real server errors with status & body');
+  });
+
+  test('56. Announcements publish, edit, delete for all target roles (with/without schedule & expiry validation) and deliver notifications to targeted users', async () => {
+    const dbMod = require('../lib/db');
+    const admin = await loginAs('admin.clinic@ustp.edu.ph');
+    assert.equal(admin.res.status, 200);
+
+    // 1. Validation checks: invalid date, expiresAt <= scheduledAt, invalid targetRole
+    const badDateRes = await fetch(`${baseUrl}/api/admin/announcements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({ title: 'Bad Date', message: 'Test', targetRole: 'all', scheduledAt: 'not-a-date' })
+    });
+    assert.equal(badDateRes.status, 400);
+
+    const badRangeRes = await fetch(`${baseUrl}/api/admin/announcements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({
+        title: 'Inverted Dates',
+        message: 'Test',
+        targetRole: 'all',
+        scheduledAt: '2026-12-20',
+        expiresAt: '2026-12-15'
+      })
+    });
+    assert.equal(badRangeRes.status, 400);
+
+    const badRoleRes = await fetch(`${baseUrl}/api/admin/announcements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({ title: 'Bad Role', message: 'Test', targetRole: 'superuser' })
+    });
+    assert.equal(badRoleRes.status, 400);
+
+    // 2. Publish for EVERY targetRole (all, requester, personnel, doctor, admin), with and without schedule/expiry
+    const roles = ['all', 'requester', 'personnel', 'doctor', 'admin'];
+    const createdIds = [];
+    for (let i = 0; i < roles.length; i++) {
+      const role = roles[i];
+      const uniqueTitle = `Broadcast-${role}-${i}`;
+      const withDates = i % 2 === 0;
+      const bodyPayload = {
+        title: uniqueTitle,
+        message: `Targeted update for ${role}`,
+        targetRole: role,
+        priority: i === 0 ? 'urgent' : 'info',
+        isPinned: i === 0,
+        sendNotification: true,
+        scheduledAt: withDates ? '2026-12-12' : null,
+        expiresAt: withDates ? '2026-12-18' : null
+      };
+      const postRes = await fetch(`${baseUrl}/api/admin/announcements`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+        body: JSON.stringify(bodyPayload)
+      });
+      assert.equal(postRes.status, 201, `Publishing for targetRole=${role} must return 201`);
+      const postData = await postRes.json();
+      assert.equal(postData.announcement.targetRole, role);
+      createdIds.push(postData.announcement.id);
+
+      // Verify notifications went ONLY to targeted users
+      const expectedUsers = dbMod.getDb().users.filter(u => role === 'all' ? true : u.role === role);
+      assert.equal(postData.recipientsCount, expectedUsers.length, `recipientsCount must match ${role} users`);
+      const matchingNotifs = (dbMod.getDb().notifications || []).filter(n => n.title === `📢 ${uniqueTitle}`);
+      assert.equal(matchingNotifs.length, expectedUsers.length, `Every ${role} user must receive notification`);
+      const expectedIds = new Set(expectedUsers.map(u => u.id));
+      for (const n of matchingNotifs) {
+        assert.ok(expectedIds.has(n.userId), `Unexpected notification recipient ${n.userId} for role ${role}`);
+      }
+    }
+
+    // 3. Edit an announcement (rejects inverted dates, accepts valid update)
+    const targetAnnId = createdIds[0];
+    const badPutRes = await fetch(`${baseUrl}/api/admin/announcements/${targetAnnId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({ scheduledAt: '2026-12-25', expiresAt: '2026-12-20' })
+    });
+    assert.equal(badPutRes.status, 400);
+
+    const goodPutRes = await fetch(`${baseUrl}/api/admin/announcements/${targetAnnId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({
+        title: 'Updated Broadcast Title',
+        targetRole: 'doctor',
+        scheduledAt: '2026-12-13',
+        expiresAt: '2026-12-22'
+      })
+    });
+    assert.equal(goodPutRes.status, 200);
+    const putData = await goodPutRes.json();
+    assert.equal(putData.announcement.title, 'Updated Broadcast Title');
+    assert.equal(putData.announcement.targetRole, 'doctor');
+
+    // 4. Delete all created announcements and confirm removal
+    for (const id of createdIds) {
+      const delRes = await fetch(`${baseUrl}/api/admin/announcements/${id}`, {
+        method: 'DELETE',
+        headers: { Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken }
+      });
+      assert.equal(delRes.status, 200);
+    }
+    assert.ok(!dbMod.getDb().announcements.some(a => createdIds.includes(a.id)), 'Deleted announcements must be removed');
+
+    // 5. Frontend safety check: restores button BEFORE resetAnnouncementForm() and reads res.text() safely
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const subStart = latestApp.indexOf('async function submitAdminAnnouncement(');
+    const subEnd = latestApp.indexOf('function confirmDeleteAnnouncement(');
+    const subBody = latestApp.slice(subStart, subEnd);
+    assert.ok(subBody.includes('await res.text()'), 'submitAdminAnnouncement must read res.text() before JSON.parse');
+    assert.ok(subBody.includes('console.error('), 'submitAdminAnnouncement must console.error actual failures');
+    const restorePos = subBody.indexOf("setButtonLoading('btnSubmitAnnouncement', false);");
+    const resetPos = subBody.indexOf('resetAnnouncementForm();');
+    assert.ok(restorePos > -1 && resetPos > restorePos, 'setButtonLoading(..., false) must run before resetAnnouncementForm()');
+  });
+
+  test('57. Cloud hosting readiness: /api/health returns 200, same-origin CORS works, cross-origin rejected, and render.yaml is valid', async () => {
+    const healthRes = await fetch(`${baseUrl}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthBody = await healthRes.json();
+    assert.equal(healthBody.status, 'ok');
+
+    // Same-origin request is allowed with ACAO header echoed
+    const sameOriginRes = await fetch(`${baseUrl}/api/public/landing-info`, {
+      headers: { Origin: baseUrl }
+    });
+    assert.equal(sameOriginRes.status, 200);
+    assert.equal(sameOriginRes.headers.get('access-control-allow-origin'), baseUrl);
+
+    // Untrusted third-party origin is rejected by CORS
+    const evilRes = await fetch(`${baseUrl}/api/public/landing-info`, {
+      headers: { Origin: 'https://evil-attacker.example' }
+    });
+    assert.equal(evilRes.status, 500);
+    assert.equal(evilRes.headers.get('access-control-allow-origin'), null);
+
+    // Verify render.yaml and package.json engines
+    const renderYaml = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
+    assert.match(renderYaml, /startCommand:\s*npm start/);
+    assert.match(renderYaml, /buildCommand:\s*npm install && npm run build/);
+    assert.match(renderYaml, /healthCheckPath:\s*\/api\/health/);
+    assert.ok(!renderYaml.includes('generateValue: true'), 'Must not auto-generate base64 values for 64-hex secret keys');
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    assert.ok(pkg.engines && pkg.engines.node, 'package.json must specify engines.node for cloud hosts');
   });
 });

@@ -28,7 +28,7 @@ npm start
 
 ### To run tests and build checks:
 ```bash
-# Run automated test suite (52/52 passing: 25 static/crypto checks + 27 live HTTP integration tests)
+# Run automated test suite (uses an isolated temporary database via VITACALL_DATA_DIR; never touches data/)
 npm test
 
 # Run build / syntax compilation check
@@ -80,17 +80,32 @@ npm run build
 - **Privacy-Preserving Public QR Verification (`GET /api/verify-certificate/:code`)**: Public verification only succeeds for doctor-signed, valid certificates (rejecting drafts and revoked certificates) and **never** exposes clinical diagnosis, prescribed medication, vitals, or nurse notes.
 - **Tamper-Evident Audit Trail**: Every major action (`TRIAGE_ASSIGNED`, `UNAUTHORIZED_NURSE_ASSIGN_ATTEMPT`, `NURSE_DIAGNOSIS_REJECTED`, `DRAFT_CERTIFICATE_CREATED`, `DOCTOR_VALIDATED_CHECKUP`, `CERTIFICATE_SIGNED_AND_SENT`, `CHECKUP_RETURNED_TO_NURSE`, `DOCTOR_SIGNATURE_UPDATED`, `CERTIFICATE_REVOKED`, `UNAUTHORIZED_SIGN_ATTEMPT`, `PASSWORD_RESET_TICKET_CREATED`, `PASSWORD_RESET_TICKET_CLOSED`, `BACKUP_RESTORED`, `BOOTSTRAP_ADMIN_CREATED`) is recorded with a keyed HMAC-SHA256 hash chain in the immutable audit trail (with automatic archival when exceeding 1,000 entries). *Note: Existing historical audit entries are kept untouched so their cryptographic HMAC hash chain remains verifiable, while all new audit entries and notifications scrub personal names, emails, phones, and boarding house addresses in favor of record IDs.*
 - **Standalone Encrypted Backups**: Database snapshots (`POST /api/admin/backups` and scheduled automatic backups) are stored as standalone whole-file **AES-256-GCM** encrypted `.enc` files (`mode 0o600`) inside `data/backups/`, with only metadata and SHA-256 checksums kept in `vitacall-db.json`. Restoring requires administrator password re-entry, verifies the SHA-256 hash and GCM auth tag, and creates an automatic pre-restore safety backup first.
-- **Automated Test Suite**: 52/52 tests in `test/unit.test.js` covering RBAC, CSRF, strict self-hosted CSP, HMAC tampering detection, standalone encrypted backups, non-destructive Firestore sync, production admin bootstrap, PII redaction, doctor schedule/leave & nurse duty-status enforcement, accessible accordion Settings/Profile UI, clinic-assisted password reset tickets, profile picture validation, mobile bottom-nav & sidebar highlighting, and proposal security defaults.
+- **Automated Test Suite**: 56/56 tests in `test/unit.test.js` (running against an isolated temporary database via `VITACALL_DATA_DIR`, leaving the real `data/` folder untouched) covering RBAC, CSRF, strict self-hosted CSP, HMAC tampering detection, standalone encrypted backups, non-destructive Firestore sync, production admin bootstrap, PII redaction, doctor schedule/leave & nurse duty-status enforcement, accessible accordion Settings/Profile UI, clinic-assisted password reset tickets, profile picture validation, mobile bottom-nav & sidebar highlighting, scoped admin toolbar actions, certificate PDF lookup & isolation, announcement role targeting & date validation, cloud health/CORS readiness, and proposal security defaults.
 
 ---
 
-## 🚀 3. First-Run Production Bootstrap
+## 🚀 3. Cloud Deployment (Render / Railway / Fly.io) & First-Run Production Bootstrap
 
+VitaCall runs as a unified Node.js/Express application serving both the frontend (`public/`) and REST API (`/api/*`). Because it requires a Node runtime, `npm start` can be hosted directly from GitHub (`gofranz305/vtacall_2`) on **Render**, **Railway**, or **Fly.io** without opening VS Code.
+
+### Hosting via Render (Blueprint included in `render.yaml`)
+1. Generate three distinct **64-character hex keys** (32 bytes each):
+   ```bash
+   node -e "const c=require('crypto'); console.log('VITACALL_JWT_SECRET='+c.randomBytes(32).toString('hex')+'\nVITACALL_ENCRYPTION_KEY='+c.randomBytes(32).toString('hex')+'\nVITACALL_HMAC_KEY='+c.randomBytes(32).toString('hex'))"
+   ```
+2. Push your repo to GitHub, open [Render Dashboard](https://dashboard.render.com), choose **New → Blueprint** (or **New → Web Service**), and select `gofranz305/vtacall_2` (`main`).
+3. Confirm the commands (`Build Command: npm install && npm run build`, `Start Command: npm start`, `Health Check Path: /api/health`) and enter the environment variables prompted by [render.yaml](file:///c:/vtacall_2/render.yaml):
+   - `NODE_ENV=production`
+   - `VITACALL_JWT_SECRET`, `VITACALL_ENCRYPTION_KEY`, `VITACALL_HMAC_KEY` (64-char hex keys from step 1)
+   - `BOOTSTRAP_ADMIN_EMAIL` (your clinic director email) and `BOOTSTRAP_ADMIN_NAME="Clinic Director"`
+   - Optional: set `VITACALL_DATA_DIR=/var/data` if you attach a persistent disk on Render/Railway/Fly.io so `vitacall-db.json` and encrypted `.enc` backups persist across restarts and redeploys. (Render's free tier uses an ephemeral disk, so data resets on redeploy/spin-down without a persistent volume.)
+
+### First-Run Admin Bootstrap Behavior
 In production (`NODE_ENV=production`), VitaCall refuses to start unless `VITACALL_JWT_SECRET`, `VITACALL_ENCRYPTION_KEY`, and `VITACALL_HMAC_KEY` are all set to 64-character hex keys, and does **not** seed demo accounts.
 
 To bootstrap the initial Clinic Director / Administrator on first startup:
-1. Set `BOOTSTRAP_ADMIN_EMAIL` (and optionally `BOOTSTRAP_ADMIN_NAME`) in your environment before starting the server.
-2. On first startup when zero admin accounts exist, VitaCall creates one admin account with `mustChangePassword=true` and prints the random one-time temporary password **once to the server console** (never written to audit logs or disk files).
+1. Set `BOOTSTRAP_ADMIN_EMAIL` (and optionally `BOOTSTRAP_ADMIN_NAME`) in your host's environment variables before starting the server.
+2. On first startup when zero admin accounts exist, VitaCall creates one admin account with `mustChangePassword=true` and prints the random one-time temporary password **once to the server console / deploy logs** (never written to audit logs or disk files).
 3. Sign in with that temporary password; all API endpoints except `/api/auth/change-password` and `/api/auth/logout` return `403 PASSWORD_CHANGE_REQUIRED` until you set a new strong password. Subsequent restarts ignore `BOOTSTRAP_ADMIN_EMAIL`.
 
 ---

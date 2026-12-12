@@ -2113,6 +2113,18 @@ function renderStudentCertificates() {
   if (window.lucide) window.lucide.createIcons();
 }
 
+function resolveCertificateRefForRequest(req) {
+  if (!req) return null;
+  const certs = Array.isArray(state.certificates) ? state.certificates : [];
+  const matched = certs.find(
+    c =>
+      (req.certificateId && (c.id === req.certificateId || c.verificationCode === req.certificateId)) ||
+      (c.requestId && c.requestId === req.id && c.status !== 'draft' && c.isDraft !== true)
+  );
+  if (matched) return matched.verificationCode || matched.id;
+  return req.certificateId || null;
+}
+
 function renderStudentRequestHistory() {
   const container = document.getElementById('studentRequestHistory');
   if (!container) return;
@@ -2123,33 +2135,42 @@ function renderStudentRequestHistory() {
     return;
   }
 
-  container.innerHTML = myRequests.map(r => `
-    <div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-      <div>
-        <div class="flex items-center space-x-2">
-          <span class="font-mono font-bold text-slate-700">${r.id}</span>
-          <span class="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full ${r.status === 'completed' ? 'bg-emerald-100 text-emerald-800' :
-      r.status === 'pending' ? 'bg-amber-100 text-amber-800' : 'bg-teal-100 text-teal-800'
-    }">${r.status.replace('_', ' ')}</span>
-          <span class="text-slate-400 text-xs">• ${new Date(r.createdAt).toLocaleDateString()}</span>
+  container.innerHTML = myRequests.map(r => {
+    const certRef = r.status === 'completed' ? resolveCertificateRefForRequest(r) : null;
+    const certActionsHtml = r.status === 'completed'
+      ? (certRef
+        ? `
+          <div class="flex items-center gap-2 self-end sm:self-center">
+            <button data-fn="downloadCertificatePdf" data-a1="${escHtml(certRef)}" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition">
+              <i data-lucide="download" class="w-3.5 h-3.5 text-emerald-700"></i>
+              <span>Download PDF</span>
+            </button>
+            <button data-fn="viewCertificate" data-a1="${escHtml(certRef)}" class="text-ustp-navy hover:text-blue-700 font-bold text-xs px-2 py-1.5 flex items-center gap-1">
+              <i data-lucide="file-check" class="w-4 h-4 text-emerald-600"></i>
+              <span>Medical Slip</span>
+            </button>
+          </div>
+        `
+        : `<span class="text-[11px] text-slate-400 italic self-end sm:self-center">No certificate issued</span>`)
+      : '';
+
+    return `
+      <div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <div class="flex items-center space-x-2">
+            <span class="font-mono font-bold text-slate-700">${escHtml(r.id)}</span>
+            <span class="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full ${r.status === 'completed' ? 'bg-emerald-100 text-emerald-800' :
+        r.status === 'pending' ? 'bg-amber-100 text-amber-800' : 'bg-teal-100 text-teal-800'
+      }">${escHtml(r.status.replace(/_/g, ' '))}</span>
+            <span class="text-slate-400 text-xs">• ${new Date(r.createdAt).toLocaleDateString()}</span>
+          </div>
+          <div class="text-slate-700 mt-1"><strong>Symptoms:</strong> ${escHtml((r.symptoms || []).join(', '))}</div>
+          <div class="text-slate-500 text-[11px]">${escHtml(r.boardingHouse || '')}</div>
         </div>
-        <div class="text-slate-700 mt-1"><strong>Symptoms:</strong> ${(r.symptoms || []).join(', ')}</div>
-        <div class="text-slate-500 text-[11px]">${r.boardingHouse}</div>
+        ${certActionsHtml}
       </div>
-      ${r.status === 'completed' ? `
-        <div class="flex items-center gap-2 self-end sm:self-center">
-          <button data-fn="downloadCertificatePdf" data-a1="${escHtml(r.certificateId || 'USTP-VC-98421')}" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-xs px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition">
-            <i data-lucide="download" class="w-3.5 h-3.5 text-emerald-700"></i>
-            <span>Download PDF</span>
-          </button>
-          <button data-fn="viewCertificate" data-a1="${escHtml(r.certificateId || 'USTP-VC-98421')}" class="text-ustp-navy hover:text-blue-700 font-bold text-xs px-2 py-1.5 flex items-center gap-1">
-            <i data-lucide="file-check" class="w-4 h-4 text-emerald-600"></i>
-            <span>Medical Slip</span>
-          </button>
-        </div>
-      ` : ''}
-    </div>
-  `).join('');
+    `;
+  }).join('');
   if (window.lucide) window.lucide.createIcons();
 }
 
@@ -2666,12 +2687,21 @@ function renderPersonnelQueueList() {
           </span>
         `;
       } else if (req.status === 'completed') {
-        actionControlsHtml = `
-          <button data-fn="viewCertificate" data-a1="${escHtml(req.certificateId || 'USTP-VC-98421')}" class="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1 transition">
-            <i data-lucide="file-badge" class="w-3.5 h-3.5 text-ustp-navy"></i>
-            <span>View Signed Certificate</span>
-          </button>
-        `;
+        const certRef = resolveCertificateRefForRequest(req);
+        actionControlsHtml = certRef
+          ? `
+            <div class="flex items-center gap-2 flex-wrap">
+              <button data-fn="downloadCertificatePdf" data-a1="${escHtml(certRef)}" class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1 transition">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                <span>Download PDF</span>
+              </button>
+              <button data-fn="viewCertificate" data-a1="${escHtml(certRef)}" class="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1 transition">
+                <i data-lucide="file-badge" class="w-3.5 h-3.5 text-ustp-navy"></i>
+                <span>View Signed Certificate</span>
+              </button>
+            </div>
+          `
+          : `<span class="text-xs text-slate-400 italic">No certificate linked</span>`;
       }
     } else if (isNurse) {
       // Nurses MUST follow steps in order: Assigned -> En Route -> In Progress -> Record On-Site Checkup
@@ -2703,12 +2733,15 @@ function renderPersonnelQueueList() {
           </span>
         `;
       } else if (req.status === 'completed') {
-        actionControlsHtml = `
-          <button data-fn="viewCertificate" data-a1="${escHtml(req.certificateId || 'USTP-VC-98421')}" class="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1 transition">
-            <i data-lucide="file-badge" class="w-3.5 h-3.5 text-ustp-navy"></i>
-            <span>View Issued Certificate</span>
-          </button>
-        `;
+        const certRef = resolveCertificateRefForRequest(req);
+        actionControlsHtml = certRef
+          ? `
+            <button data-fn="viewCertificate" data-a1="${escHtml(certRef)}" class="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold px-3 py-1.5 rounded-lg text-xs flex items-center gap-1 transition">
+              <i data-lucide="file-badge" class="w-3.5 h-3.5 text-ustp-navy"></i>
+              <span>View Issued Certificate</span>
+            </button>
+          `
+          : `<span class="text-xs text-slate-400 italic">No certificate linked</span>`;
       }
     }
 
@@ -3551,55 +3584,63 @@ async function revokeAdminCertificate(certId) {
 let _activeCertificateRecord = null;
 
 async function fetchCertificateRecord(certIdOrCode) {
-  const localMatch = (state.certificates || (state.stats && state.stats.certificates) || []).find(
-    c => c.verificationCode === certIdOrCode || c.id === certIdOrCode
-  );
-  try {
-    const res = await fetch(`${API_BASE}/certificates/${encodeURIComponent(certIdOrCode)}`, {
-      headers: state.token ? { 'Authorization': `Bearer ${state.token}` } : {}
-    });
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (err) {
-    console.warn('Certificate fetch fallback:', err);
+  if (!certIdOrCode || !String(certIdOrCode).trim()) {
+    throw new Error('No certificate ID or verification code was provided.');
   }
-  if (localMatch) return localMatch;
+  const ref = String(certIdOrCode).trim();
+  const headers = state.token ? { 'Authorization': `Bearer ${state.token}` } : {};
+  const res = await fetch(`${API_BASE}/certificates/${encodeURIComponent(ref)}`, { headers });
+  const rawBody = await res.text();
+  let parsed = null;
+  try {
+    parsed = rawBody ? JSON.parse(rawBody) : null;
+  } catch (_) {}
 
-  return {
-    verificationCode: certIdOrCode || 'USTP-VC-98421',
-    id: 'CERT-USTP-2026-001',
-    studentName: (state.currentUser && state.currentUser.role === 'requester' && state.currentUser.name) || 'Harvey Lloyd Pagtalunan',
-    studentId: (state.currentUser && state.currentUser.role === 'requester' && state.currentUser.studentId) || '2023-30192',
-    courseAndYear: (state.currentUser && state.currentUser.role === 'requester' && state.currentUser.courseAndYear) || 'BS Information Technology - 3rd Year',
-    boardingHouse: (state.currentUser && state.currentUser.role === 'requester' && state.currentUser.boardingHouse) || 'Villa Rosa Boarding House (Rm 4), Purok 2, Looc, Villanueva',
-    issuedAt: new Date().toISOString(),
-    issuerName: 'Nurse Sarah Alcantara, RN',
-    issuerLicense: 'PRC RN-0982341',
-    diagnosis: 'Acute Upper Respiratory Tract Infection (URTI) with High Febrile Episode',
-    vitalSignsSummary: 'BP: 118/76 mmHg | Temp: 38.6 °C | Pulse: 86 bpm | SpO2: 98%',
-    excusedDates: 'October 28, 2026 to October 30, 2026 (3 Days)',
-    recommendations: 'Strict bed rest and home isolation for 3 days. Prescribed symptomatic antipyretics and oral hydration.',
-    integrityHash: '8b7f29c4e019b8417f7634f19b2a7590d0b0f796417d7b4a282f18ef446d7b88'
-  };
+  if (!res.ok) {
+    console.error('Certificate fetch failed:', { status: res.status, ref, body: rawBody });
+    const msg = (parsed && parsed.error) || `Unable to load medical certificate (HTTP ${res.status}).`;
+    throw new Error(msg);
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    console.error('Certificate fetch returned invalid payload:', { status: res.status, ref, body: rawBody });
+    throw new Error('Server returned an invalid certificate response.');
+  }
+  return parsed;
 }
 
 function populateCertificateDOM(cert) {
   _activeCertificateRecord = cert;
-  document.getElementById('certDocCode').textContent = cert.verificationCode || cert.id;
-  document.getElementById('certDocDate').textContent = new Date(cert.issuedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-  document.getElementById('certDocStudentName').textContent = cert.studentName;
-  document.getElementById('certDocStudentId').textContent = cert.studentId;
-  document.getElementById('certDocCourse').textContent = cert.courseAndYear || 'BS Information Technology';
-  document.getElementById('certDocAddress').textContent = cert.boardingHouse || 'Villanueva Boarding House';
-  document.getElementById('certDocExamDate').textContent = new Date(cert.issuedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-  document.getElementById('certDocDiagnosis').textContent = cert.diagnosis;
-  document.getElementById('certDocVitals').textContent = cert.vitalSignsSummary || 'Vitals recorded in clinical chart';
-  document.getElementById('certDocRecommendations').textContent = cert.recommendations || 'Bed rest and prescribed hydration.';
-  document.getElementById('certDocExcused').innerHTML = `Patient is recommended to be excused from academic classes and laboratory sessions from <strong>${cert.excusedDates}</strong>.`;
-  document.getElementById('certDocIssuerName').textContent = cert.issuerName || 'Nurse Sarah Alcantara, RN';
-  document.getElementById('certDocIssuerLicense').textContent = cert.issuerLicense || 'PRC License Verified';
-  document.getElementById('certDocHash').textContent = (cert.integrityHash || '8b7f29c4e019...').substring(0, 16) + '...';
+  const setText = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+
+  setText('certDocCode', cert.verificationCode || cert.id || 'N/A');
+  const issuedDateStr = cert.issuedAt
+    ? new Date(cert.issuedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+    : 'N/A';
+  setText('certDocDate', issuedDateStr);
+  setText('certDocStudentName', cert.studentName || 'N/A');
+  setText('certDocStudentId', cert.studentId || 'N/A');
+  setText('certDocCourse', cert.courseAndYear || 'N/A');
+  setText('certDocAddress', cert.boardingHouse || 'N/A');
+  setText('certDocExamDate', issuedDateStr);
+  setText('certDocDiagnosis', cert.diagnosis || 'N/A');
+  setText('certDocVitals', cert.vitalSignsSummary || 'Vitals recorded in clinical chart');
+  const rxParts = [cert.prescribedMedication, cert.recommendations].filter(Boolean);
+  setText('certDocRecommendations', rxParts.length ? rxParts.join(' — ') : 'Bed rest and prescribed hydration.');
+
+  const excusedEl = document.getElementById('certDocExcused');
+  if (excusedEl) {
+    excusedEl.innerHTML = `Patient is recommended to be excused from academic classes and laboratory sessions from <strong>${escHtml(cert.excusedDates || 'As prescribed by Campus Physician')}</strong>.`;
+  }
+
+  setText('certDocNurseSig', cert.issuerName || 'Attending Campus Nurse');
+  setText('certDocIssuerName', cert.issuerName || 'Attending Campus Nurse');
+  setText('certDocIssuerLicense', cert.issuerLicense || 'PRC License Verified');
+  setText('certDocApproverName', cert.approvedBy || cert.signedBy || 'Dr. Roberto Santos, MD');
+  setText('certDocApproverLicense', cert.approverLicense || 'PRC MD-0054321');
+  setText('certDocHash', cert.integrityHash ? `${cert.integrityHash.substring(0, 16)}...` : 'Verified');
 
   const docSigImg = document.getElementById('certDocDoctorSigImg');
   const docSigText = document.getElementById('certDocDoctorSigText');
@@ -3609,7 +3650,9 @@ function populateCertificateDOM(cert) {
       docSigImg.classList.remove('hidden');
       docSigText.classList.add('hidden');
     } else {
+      docSigImg.removeAttribute('src');
       docSigImg.classList.add('hidden');
+      docSigText.textContent = cert.approvedBy || cert.signedBy || 'Dr. Roberto Santos, MD';
       docSigText.classList.remove('hidden');
     }
   }
@@ -3627,9 +3670,14 @@ function populateCertificateDOM(cert) {
 }
 
 async function viewCertificate(certIdOrCode) {
-  state._prevView = state.activeView;
-  const cert = await fetchCertificateRecord(certIdOrCode);
-  displayCertificateDocument(cert);
+  try {
+    state._prevView = state.activeView;
+    const cert = await fetchCertificateRecord(certIdOrCode);
+    displayCertificateDocument(cert);
+  } catch (err) {
+    console.error('Error opening certificate:', err);
+    showToast(err.message || 'Unable to load medical certificate.', 'error');
+  }
 }
 
 function displayCertificateDocument(cert) {
@@ -3753,11 +3801,12 @@ async function renderCertificateToCanvas(cert) {
   canvas.height = H;
   const ctx = canvas.getContext('2d');
 
-  // Load SVG emblems & QR code image if available
-  const [ustpLogo, clinicSeal, qrImg] = await Promise.all([
-    loadCertImage('assets/ustp-logo.svg'),
-    loadCertImage('assets/clinic-seal.svg'),
-    loadCertImage(cert.qrCodeDataUrl || '')
+  // Load SVG emblems, QR code & doctor signature image if available
+  const [ustpLogo, clinicSeal, qrImg, docSigImg] = await Promise.all([
+    loadCertImage('/assets/ustp-logo.svg'),
+    loadCertImage('/assets/clinic-seal.svg'),
+    loadCertImage(cert.qrCodeDataUrl || ''),
+    loadCertImage(cert.doctorSignature || '')
   ]);
 
   // 1. White Page Background
@@ -4042,7 +4091,7 @@ async function renderCertificateToCanvas(cert) {
   ctx.fillText('Attending Campus Nurse', sig1CenterX, sigBaseY + 68);
 
   // Campus Medical Officer Signature
-  const docSigImgObj = cert.doctorSignature ? await loadImageAsync(cert.doctorSignature) : null;
+  const docSigImgObj = docSigImg || (cert.doctorSignature ? await loadCertImage(cert.doctorSignature) : null);
   if (docSigImgObj) {
     const maxSigW = 180;
     const maxSigH = 70;
@@ -4164,8 +4213,37 @@ function buildPdfBlobFromJpegCanvas(canvas) {
   return new Blob(chunks, { type: 'application/pdf' });
 }
 
+async function waitForImagesInElement(rootEl) {
+  if (!rootEl) return;
+  const imgs = [...rootEl.querySelectorAll('img')].filter(img => {
+    const src = img.getAttribute('src');
+    return src && src.trim() !== '' && !img.classList.contains('hidden');
+  });
+  await Promise.all(imgs.map(img => new Promise((resolve) => {
+    const finish = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().catch(() => {}).finally(resolve);
+      } else {
+        resolve();
+      }
+    };
+    if (img.complete && img.naturalWidth > 0) {
+      finish();
+      return;
+    }
+    const timer = setTimeout(resolve, 4000);
+    img.addEventListener('load', () => { clearTimeout(timer); finish(); }, { once: true });
+    img.addEventListener('error', () => { clearTimeout(timer); resolve(); }, { once: true });
+  })));
+}
+
 async function downloadCertificatePdf(certIdOrCode) {
+  let offscreenHost = null;
   try {
+    if (!certIdOrCode || !String(certIdOrCode).trim()) {
+      showToast('No certificate is linked to this request yet.', 'error');
+      return;
+    }
     showToast('Generating complete PDF certificate...', 'info');
     const cert = await fetchCertificateRecord(certIdOrCode);
     populateCertificateDOM(cert);
@@ -4174,20 +4252,51 @@ async function downloadCertificatePdf(certIdOrCode) {
     const studentSlug = (cert.studentName || 'Student').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '');
     const fileName = `USTP-Medical-Certificate-${code}-${studentSlug}.pdf`;
 
-    const printableEl = document.getElementById('certPrintableArea');
-    if (printableEl) {
-      const imgs = [...printableEl.querySelectorAll('img')].filter(img => img.getAttribute('src'));
-      await Promise.all(imgs.map(img => (typeof img.decode === 'function' ? img.decode().catch(() => {}) : Promise.resolve())));
-    }
+    const sourceEl = document.getElementById('certPaper') || document.getElementById('certPrintableArea');
 
-    if (window.html2pdf && printableEl) {
+    if (window.html2pdf && sourceEl) {
+      // Clone into a visible off-screen A4-width host so html2canvas renders accurately
+      // even when #certificateModal is display:none (e.g., Request History / list downloads).
+      offscreenHost = document.createElement('div');
+      offscreenHost.setAttribute('aria-hidden', 'true');
+      offscreenHost.style.position = 'fixed';
+      offscreenHost.style.left = '-10000px';
+      offscreenHost.style.top = '0';
+      offscreenHost.style.width = '794px';
+      offscreenHost.style.background = '#ffffff';
+      offscreenHost.style.zIndex = '-1';
+      offscreenHost.style.pointerEvents = 'none';
+
+      const clone = sourceEl.cloneNode(true);
+      clone.removeAttribute('id');
+      clone.style.width = '794px';
+      clone.style.maxWidth = '794px';
+      clone.style.margin = '0';
+      clone.style.boxShadow = 'none';
+      clone.classList.remove('hidden');
+
+      offscreenHost.appendChild(clone);
+      document.body.appendChild(offscreenHost);
+
+      await waitForImagesInElement(clone);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
       await window.html2pdf().set({
         margin: 6,
         filename: fileName,
         image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
+        html2canvas: {
+          scale: 2,
+          useCORS: true,
+          backgroundColor: '#ffffff',
+          width: 794,
+          windowWidth: 794,
+          scrollX: 0,
+          scrollY: 0
+        },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-      }).from(printableEl).save();
+      }).from(clone).save();
+
       showToast(`Downloaded ${fileName}`, 'success');
       return;
     }
@@ -4209,14 +4318,22 @@ async function downloadCertificatePdf(certIdOrCode) {
     showToast(`Downloaded ${fileName}`, 'success');
   } catch (err) {
     console.error('Error downloading certificate PDF:', err);
-    showToast('Failed to download certificate PDF.', 'error');
+    showToast(err.message || 'Failed to download certificate PDF.', 'error');
+  } finally {
+    if (offscreenHost && offscreenHost.parentNode) {
+      offscreenHost.parentNode.removeChild(offscreenHost);
+    }
   }
 }
 
 async function downloadCurrentCertificatePdf() {
   const code = (_activeCertificateRecord && (_activeCertificateRecord.verificationCode || _activeCertificateRecord.id))
-    || (document.getElementById('certDocCode') && document.getElementById('certDocCode').textContent)
-    || 'USTP-VC-98421';
+    || (document.getElementById('certDocCode') && document.getElementById('certDocCode').textContent && document.getElementById('certDocCode').textContent.trim())
+    || '';
+  if (!code) {
+    showToast('No certificate loaded to download.', 'error');
+    return;
+  }
   await downloadCertificatePdf(code);
 }
 
@@ -6054,7 +6171,8 @@ function renderAdminDataRecordsTable() {
           <td class="p-3 text-slate-600">${escHtml(c.issuerName)}</td>
           <td class="p-3 uppercase font-bold text-[10px] text-emerald-700">${escHtml(c.status || 'valid')}</td>
           <td class="p-3 text-right space-x-1">
-            <button data-fn="viewCertificate" data-a1="${escHtml(c.verificationCode)}" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px]">View</button>
+            <button data-fn="downloadCertificatePdf" data-a1="${escHtml(c.verificationCode || c.id)}" class="px-2.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-[11px]">PDF</button>
+            <button data-fn="viewCertificate" data-a1="${escHtml(c.verificationCode || c.id)}" class="px-2.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-[11px]">View</button>
             ${c.status !== 'revoked' ? `<button data-fn="revokeAdminCertificate" data-a1="${escHtml(c.id)}" class="px-2.5 py-1 rounded bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-[11px]">Revoke</button>` : ''}
           </td>
         </tr>
@@ -6345,61 +6463,86 @@ function editAdminAnnouncement(annId) {
   const a = (state.announcements || []).find(item => item.id === annId);
   if (!a) return;
 
-  document.getElementById('annEditId').value = a.id;
-  document.getElementById('annTitleInput').value = a.title || '';
-  document.getElementById('annTargetRole').value = a.targetRole || 'all';
-  document.getElementById('annPriority').value = a.priority || 'info';
-  document.getElementById('annMessageInput').value = a.message || '';
-  document.getElementById('annScheduledAt').value = a.scheduledAt || '';
-  document.getElementById('annExpiresAt').value = a.expiresAt || '';
-  document.getElementById('annIsPinned').checked = Boolean(a.isPinned);
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setVal('annEditId', a.id);
+  setVal('annTitleInput', a.title || '');
+  setVal('annTargetRole', a.targetRole || 'all');
+  setVal('annPriority', a.priority || 'info');
+  setVal('annMessageInput', a.message || '');
+  setVal('annScheduledAt', a.scheduledAt ? String(a.scheduledAt).slice(0, 10) : '');
+  setVal('annExpiresAt', a.expiresAt ? String(a.expiresAt).slice(0, 10) : '');
+  const pinEl = document.getElementById('annIsPinned');
+  if (pinEl) pinEl.checked = Boolean(a.isPinned);
 
-  document.getElementById('btnSubmitAnnouncementText').textContent = 'Update Announcement';
-  document.getElementById('btnCancelAnnEdit').classList.remove('hidden');
+  const btnTextEl = document.getElementById('btnSubmitAnnouncementText');
+  if (btnTextEl) btnTextEl.textContent = 'Update Announcement';
+  const cancelBtn = document.getElementById('btnCancelAnnEdit');
+  if (cancelBtn) cancelBtn.classList.remove('hidden');
 }
 
 function resetAnnouncementForm() {
-  document.getElementById('adminAnnouncementForm').reset();
-  document.getElementById('annEditId').value = '';
-  document.getElementById('btnSubmitAnnouncementText').textContent = 'Publish & Broadcast Announcement';
-  document.getElementById('btnCancelAnnEdit').classList.add('hidden');
+  const form = document.getElementById('adminAnnouncementForm');
+  if (form) form.reset();
+  const editIdEl = document.getElementById('annEditId');
+  if (editIdEl) editIdEl.value = '';
+  const btnTextEl = document.getElementById('btnSubmitAnnouncementText');
+  if (btnTextEl) btnTextEl.textContent = 'Publish & Broadcast Announcement';
+  const cancelBtn = document.getElementById('btnCancelAnnEdit');
+  if (cancelBtn) cancelBtn.classList.add('hidden');
 }
 
 async function submitAdminAnnouncement(e) {
   e.preventDefault();
-  const editId = document.getElementById('annEditId').value;
+  const editIdEl = document.getElementById('annEditId');
+  const editId = editIdEl ? editIdEl.value.trim() : '';
 
   const payload = {
-    title: document.getElementById('annTitleInput').value.trim(),
-    targetRole: document.getElementById('annTargetRole').value,
-    priority: document.getElementById('annPriority').value,
-    message: document.getElementById('annMessageInput').value.trim(),
-    scheduledAt: document.getElementById('annScheduledAt').value || null,
-    expiresAt: document.getElementById('annExpiresAt').value || null,
-    isPinned: document.getElementById('annIsPinned').checked,
-    sendNotification: document.getElementById('annSendNotif').checked
+    title: (document.getElementById('annTitleInput')?.value || '').trim(),
+    targetRole: document.getElementById('annTargetRole')?.value || 'all',
+    priority: document.getElementById('annPriority')?.value || 'info',
+    message: (document.getElementById('annMessageInput')?.value || '').trim(),
+    scheduledAt: (document.getElementById('annScheduledAt')?.value || '').trim() || null,
+    expiresAt: (document.getElementById('annExpiresAt')?.value || '').trim() || null,
+    isPinned: Boolean(document.getElementById('annIsPinned')?.checked),
+    sendNotification: Boolean(document.getElementById('annSendNotif')?.checked)
   };
 
   setButtonLoading('btnSubmitAnnouncement', true);
   try {
-    const url = editId ? `${API_BASE}/admin/announcements/${editId}` : `${API_BASE}/admin/announcements`;
+    const url = editId ? `${API_BASE}/admin/announcements/${encodeURIComponent(editId)}` : `${API_BASE}/admin/announcements`;
     const method = editId ? 'PUT' : 'POST';
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
 
     const res = await fetch(url, {
       method,
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${state.token}` },
+      headers,
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
+
+    const rawText = await res.text();
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch (parseErr) {
+      console.error('Non-JSON response from announcement API:', { status: res.status, body: rawText, parseErr });
+      data = { error: `Unexpected server response (HTTP ${res.status})` };
+    }
+
     if (!res.ok) {
-      showToast(data.error || 'Could not save announcement', 'error');
+      console.error('Announcement save failed:', { status: res.status, body: rawText });
+      showToast((data && data.error) || `Could not save announcement (HTTP ${res.status})`, 'error');
       return;
     }
+
+    // Restore button innerHTML BEFORE resetting form so #btnSubmitAnnouncementText exists in DOM
+    setButtonLoading('btnSubmitAnnouncement', false);
     resetAnnouncementForm();
-    showToast(data.message || 'Announcement published!', 'success');
+    showToast((data && data.message) || 'Announcement published!', 'success');
     await refreshData(true);
   } catch (err) {
-    showToast('Server error publishing announcement', 'error');
+    console.error('Error publishing announcement:', err);
+    showToast((err && err.message) ? `Announcement error: ${err.message}` : 'Unable to publish announcement.', 'error');
   } finally {
     setButtonLoading('btnSubmitAnnouncement', false);
   }
@@ -6411,16 +6554,24 @@ function confirmDeleteAnnouncement(annId) {
     'Are you sure you want to delete this system announcement?',
     async () => {
       try {
-        const res = await fetch(`${API_BASE}/admin/announcements/${annId}`, {
+        const headers = state.token ? { 'Authorization': `Bearer ${state.token}` } : {};
+        const res = await fetch(`${API_BASE}/admin/announcements/${encodeURIComponent(annId)}`, {
           method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${state.token}` }
+          headers
         });
+        const rawText = await res.text();
+        let data = null;
+        try { data = rawText ? JSON.parse(rawText) : {}; } catch (_) {}
         if (res.ok) {
-          showToast('Announcement deleted', 'info');
+          showToast((data && data.message) || 'Announcement deleted', 'info');
           await refreshData(true);
+        } else {
+          console.error('Announcement delete failed:', { status: res.status, body: rawText });
+          showToast((data && data.error) || `Failed to delete announcement (HTTP ${res.status})`, 'error');
         }
       } catch (err) {
-        showToast('Failed to delete announcement', 'error');
+        console.error('Error deleting announcement:', err);
+        showToast((err && err.message) ? err.message : 'Failed to delete announcement', 'error');
       }
     }
   );
