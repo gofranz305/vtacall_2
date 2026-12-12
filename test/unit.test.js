@@ -1836,4 +1836,70 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
     assert.ok(pkg.engines && pkg.engines.node, 'package.json must specify engines.node for cloud hosts');
   });
+
+  test('58. Demo accounts function in non-prod and in production when ENABLE_DEMO_ACCOUNTS=true, while strict prod keeps them disabled', async () => {
+    const { isDemoAccountsEnabled } = require('../lib/config');
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevDemoFlag = process.env.ENABLE_DEMO_ACCOUNTS;
+
+    try {
+      // Strict production (flag unset or false) disables demo accounts
+      process.env.NODE_ENV = 'production';
+      delete process.env.ENABLE_DEMO_ACCOUNTS;
+      assert.equal(isDemoAccountsEnabled(), false);
+      const strictDemoRes = await fetch(`${baseUrl}/api/auth/demo-accounts`);
+      assert.equal(strictDemoRes.status, 404);
+      const strictLanding = await (await fetch(`${baseUrl}/api/public/landing-info`)).json();
+      assert.equal(strictLanding.demoAccountsEnabled, false);
+
+      // Production with ENABLE_DEMO_ACCOUNTS=true enables demo accounts and all 4 roles can sign in
+      process.env.ENABLE_DEMO_ACCOUNTS = 'true';
+      assert.equal(isDemoAccountsEnabled(), true);
+      const enabledLanding = await (await fetch(`${baseUrl}/api/public/landing-info`)).json();
+      assert.equal(enabledLanding.demoAccountsEnabled, true);
+      const demoListRes = await fetch(`${baseUrl}/api/auth/demo-accounts`);
+      assert.equal(demoListRes.status, 200);
+      const demoList = await demoListRes.json();
+      assert.equal(demoList.length, 4);
+      // Verify staff demo accounts on running server
+      for (const acc of demoList.filter(a => a.email !== 'harvey.pagtalunan@ustp.edu.ph')) {
+        const l = await loginAs(acc.email);
+        assert.equal(l.res.status, 200, `Demo account ${acc.email} (${acc.role}) must log in`);
+        assert.equal(l.data.user.role, acc.role);
+      }
+
+      // Verify fresh production startup with ENABLE_DEMO_ACCOUNTS=true seeds all 4 role demo accounts (including Harvey)
+      const { execFileSync } = require('node:child_process');
+      const prodTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-demo-prod-'));
+      try {
+        const probeOut = execFileSync(process.execPath, [
+          '-e',
+          "const bcrypt=require('bcryptjs'); const {getDb}=require('./lib/db'); const db=getDb(); const ok=['harvey.pagtalunan@ustp.edu.ph','nurse.sarah@ustp.edu.ph','dr.santos@ustp.edu.ph','admin.clinic@ustp.edu.ph'].every(em=>{const u=db.users.find(x=>x.email===em); return u && bcrypt.compareSync('password123', u.passwordHash);}); console.log(JSON.stringify({count:db.users.length, ok}));"
+        ], {
+          cwd: path.join(__dirname, '..'),
+          env: {
+            ...process.env,
+            NODE_ENV: 'production',
+            ENABLE_DEMO_ACCOUNTS: 'true',
+            VITACALL_DATA_DIR: prodTempDir,
+            VITACALL_JWT_SECRET: 'a'.repeat(64),
+            VITACALL_ENCRYPTION_KEY: 'b'.repeat(64),
+            VITACALL_HMAC_KEY: 'c'.repeat(64)
+          },
+          encoding: 'utf8'
+        });
+        const parsed = JSON.parse(probeOut.trim().split('\n').pop());
+        assert.equal(parsed.count, 6);
+        assert.equal(parsed.ok, true, 'All 4 demo role accounts must authenticate with password123 in production demo mode');
+      } finally {
+        fs.rmSync(prodTempDir, { recursive: true, force: true });
+      }
+
+      const renderYaml = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
+      assert.match(renderYaml, /ENABLE_DEMO_ACCOUNTS[\s\S]*value:\s*"true"/, 'render.yaml must enable demo accounts for demo deploy');
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
+      if (prevDemoFlag === undefined) delete process.env.ENABLE_DEMO_ACCOUNTS; else process.env.ENABLE_DEMO_ACCOUNTS = prevDemoFlag;
+    }
+  });
 });

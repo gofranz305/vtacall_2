@@ -218,6 +218,11 @@ async function loadPublicLandingInfo() {
       if (!state.token) state.announcements = data.announcements;
       renderLandingAnnouncements(data.announcements);
     }
+
+    const demoBox = document.getElementById('quickTestAccountsBox');
+    if (demoBox && data.demoAccountsEnabled !== undefined) {
+      demoBox.classList.toggle('hidden', !data.demoAccountsEnabled);
+    }
   } catch (err) {
     console.warn('Could not load public landing info:', err);
   }
@@ -547,11 +552,19 @@ function switchAuthTab(tab) {
 }
 
 function prefillLogin(email, password = 'password123') {
-  document.getElementById('loginEmail').value = email;
-  document.getElementById('loginPassword').value = password;
+  hideErrorMsg('loginError');
+  const emailEl = document.getElementById('loginEmail');
+  const pwdEl = document.getElementById('loginPassword');
+  if (emailEl) emailEl.value = email;
+  if (pwdEl) pwdEl.value = password;
   switchAuthTab('login');
+  const form = document.getElementById('loginForm');
   const submitBtn = document.getElementById('btnLoginSubmit');
-  if (submitBtn) submitBtn.click();
+  if (form && typeof form.requestSubmit === 'function') {
+    form.requestSubmit(submitBtn || undefined);
+  } else if (submitBtn) {
+    submitBtn.click();
+  }
 }
 
 // =========================================================================

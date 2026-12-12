@@ -9,6 +9,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: ENABLE_DEMO_ACCOUNTS
+        value: "true"
       - key: FIREBASE_SYNC_ENABLED
         value: "false"
       - key: BOOTSTRAP_ADMIN_NAME
@@ -20,4 +22,5 @@ services:
       - key: VITACALL_HMAC_KEY
         sync: false
       - key: BOOTSTRAP_ADMIN_EMAIL
-        sync: false
+        value: ""
+
