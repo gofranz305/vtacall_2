@@ -11,6 +11,8 @@ services:
         value: production
       - key: FIREBASE_SYNC_ENABLED
         value: "false"
+      - key: ENABLE_DEMO_ACCOUNTS
+        value: "true"
       - key: BOOTSTRAP_ADMIN_NAME
         value: Clinic Director
       - key: VITACALL_JWT_SECRET

@@ -174,6 +174,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   initCspEventDelegation();
   fetch(`${API_BASE}/auth/csrf-token`).catch(() => {});
+  fetch(`${API_BASE}/auth/demo-accounts`).then(res => {
+    const box = document.getElementById('quickTestAccountsBox');
+    if (box) box.classList.toggle('hidden', !res.ok);
+  }).catch(() => {});
   // Refresh nurse availability every 30s and on window focus for Doctor
   const refreshNursesForDoctor = async () => {
     if (state.currentUser && state.currentUser.role === 'doctor') {
@@ -871,6 +875,7 @@ async function submitForcePasswordChange(e) {
     }
     document.getElementById('forcePasswordChangeModal').classList.add('hidden');
     showToast('Password updated! Your account is now secured.', 'success');
+    await refreshData(true);
   } catch (err) {
     if (errEl) {
       errEl.textContent = 'Server error updating password.';

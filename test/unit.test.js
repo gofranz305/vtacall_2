@@ -2082,4 +2082,51 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.ok(pdfSection.includes("clone.querySelectorAll('[id]')"), 'Clone must strip duplicate element ids');
     assert.ok(pdfSection.includes("clone.style.borderRadius = '0'"), 'Clone must clear card border-radius');
   });
+
+  test('60. Production ENABLE_DEMO_ACCOUNTS seeds verified demo accounts alongside bootstrap admin, and force-password-change refreshes UI', async () => {
+    const dbMod = require('../lib/db');
+    const prevBootEmail = process.env.BOOTSTRAP_ADMIN_EMAIL;
+    const prevBootName = process.env.BOOTSTRAP_ADMIN_NAME;
+    const originalDb = dbMod.getDb();
+    const savedSnapshot = { ...originalDb, users: [...originalDb.users], auditLogs: [...originalDb.auditLogs] };
+
+    try {
+      dbMod.setDb({ ...originalDb, users: [], auditLogs: [dbMod.createGenesisAuditLog()] });
+      process.env.BOOTSTRAP_ADMIN_EMAIL = 'director.prod@ustp.edu.ph';
+      process.env.BOOTSTRAP_ADMIN_NAME = 'Prod Director';
+
+      const bootRes = dbMod.bootstrapProductionAdmin();
+      assert.equal(bootRes.created, true);
+      const addedCount = dbMod.ensureDemoAccountsSeeded();
+      assert.equal(addedCount, 6, 'Must add all 6 demo accounts without overwriting bootstrap admin');
+
+      const bootUser = dbMod.getDb().users.find(u => u.email === 'director.prod@ustp.edu.ph');
+      assert.ok(bootUser && bootUser.mustChangePassword === true);
+
+      // Verify bootstrap admin can log in with the one-time temp password and is required to change password
+      const bootLogin = await loginAs('director.prod@ustp.edu.ph', bootRes.tempPassword);
+      assert.equal(bootLogin.res.status, 200);
+      assert.equal(bootLogin.data.mustChangePassword, true);
+
+      // Verify demo student can log in with password123 and starts verified
+      const demoLogin = await loginAs('harvey.pagtalunan@ustp.edu.ph', 'password123');
+      assert.equal(demoLogin.res.status, 200);
+      assert.equal(demoLogin.data.user.verificationStatus, 'verified');
+
+      // Second call must be idempotent (0 duplicates)
+      assert.equal(dbMod.ensureDemoAccountsSeeded(), 0);
+    } finally {
+      dbMod.setDb(savedSnapshot);
+      if (prevBootEmail === undefined) delete process.env.BOOTSTRAP_ADMIN_EMAIL; else process.env.BOOTSTRAP_ADMIN_EMAIL = prevBootEmail;
+      if (prevBootName === undefined) delete process.env.BOOTSTRAP_ADMIN_NAME; else process.env.BOOTSTRAP_ADMIN_NAME = prevBootName;
+    }
+
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const fStart = latestApp.indexOf('async function submitForcePasswordChange(');
+    const fEnd = latestApp.indexOf('function openCurrentDashboardHome(');
+    assert.ok(latestApp.slice(fStart, fEnd).includes('await refreshData(true);'), 'submitForcePasswordChange must refresh dashboard after updating password');
+
+    const latestRender = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
+    assert.match(latestRender, /key:\s*ENABLE_DEMO_ACCOUNTS[\s\S]*value:\s*"true"/, 'render.yaml must enable demo accounts for hosted demo');
+  });
 });
