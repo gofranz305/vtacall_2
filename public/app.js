@@ -161,13 +161,22 @@ document.addEventListener('DOMContentLoaded', async () => {
       }, { passive: true });
     });
 
-    // Periodic poll every 5 seconds + session inactivity check
-    setInterval(async () => {
-      if (state.token && state.currentUser) {
-        checkSessionInactivityTimeout();
-        await refreshData(false);
-      }
-    }, 5000);
+    // Live background sync (10s interval when tab is visible + immediate on focus/visibility restore)
+    let _lastLivePollAt = 0;
+    const runLivePollTick = async (force = false) => {
+      if (!state.currentUser || state.currentUser.mustChangePassword) return;
+      checkSessionInactivityTimeout();
+      if (!state.currentUser || document.hidden) return;
+      const nowMs = Date.now();
+      if (force && nowMs - _lastLivePollAt < 2000) return;
+      _lastLivePollAt = nowMs;
+      await pollLiveUpdates();
+    };
+    setInterval(() => { runLivePollTick(false); }, 10000);
+    window.addEventListener('focus', () => { runLivePollTick(true); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) runLivePollTick(true);
+    });
 
   } catch (err) {
     console.error('Initialization error:', err);
@@ -185,7 +194,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const res = await fetch(`${API_BASE}/nurses`);
         if (res.ok) {
           state.nurses = await res.json();
-          if (state.activeView === 'dashboard') renderPersonnelQueueList();
+          if (state.activeView === 'dashboard' && !isPersonnelQueueBusy()) renderPersonnelQueueList();
         }
       } catch (_) {}
     }
@@ -1278,6 +1287,108 @@ async function saveRoleDashboardSettings(e, role) {
 // DATA REFRESH & REAL-TIME SYNC
 // =========================================================================
 
+function isPersonnelQueueBusy() {
+  const queueEl = document.getElementById('personnelQueueList');
+  if (queueEl && document.activeElement && queueEl.contains(document.activeElement)) {
+    const tag = document.activeElement.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return true;
+  }
+  const clinModal = document.getElementById('clinicalModal');
+  const docModal = document.getElementById('doctorValidateModal');
+  if ((clinModal && !clinModal.classList.contains('hidden')) || (docModal && !docModal.classList.contains('hidden'))) {
+    return true;
+  }
+  return false;
+}
+
+async function pollLiveUpdates() {
+  if (!state.currentUser || state.currentUser.mustChangePassword) return;
+  const role = state.currentUser.role;
+  try {
+    const fetches = [
+      fetch(`${API_BASE}/requests`),
+      fetch(`${API_BASE}/notifications`)
+    ];
+    if (role === 'requester' && state.currentUser.verificationStatus !== 'verified') {
+      fetches.push(fetch(`${API_BASE}/verification/status`));
+    }
+    const [reqRes, notifRes, verifRes] = await Promise.all(fetches);
+
+    let requestsChanged = false;
+    let notifsChanged = false;
+    let verifChanged = false;
+
+    if (reqRes && reqRes.ok) {
+      const nextReqs = await reqRes.json();
+      const nextSig = JSON.stringify(nextReqs);
+      if (nextSig !== state._lastRequestsSig) {
+        state._lastRequestsSig = nextSig;
+        state.requests = nextReqs;
+        requestsChanged = true;
+      }
+    }
+
+    if (notifRes && notifRes.ok) {
+      const nextNotifs = await notifRes.json();
+      const nextNotifSig = JSON.stringify(nextNotifs);
+      if (nextNotifSig !== state._lastNotifSig) {
+        state._lastNotifSig = nextNotifSig;
+        state.notifications = nextNotifs;
+        updateNotificationsUI();
+        notifsChanged = true;
+      }
+    }
+
+    if (verifRes && verifRes.ok) {
+      const vData = await verifRes.json();
+      if (vData.verificationStatus && vData.verificationStatus !== state.currentUser.verificationStatus) {
+        state.currentUser.verificationStatus = vData.verificationStatus;
+        state.currentUser.verifiedAt = vData.verifiedAt || null;
+        state.currentUser.verifiedBy = vData.verifiedBy || null;
+        state.currentUser.verificationRejectReason = vData.verificationRejectReason || null;
+        localStorage.setItem('vitacall_user', JSON.stringify(state.currentUser));
+        verifChanged = true;
+      }
+    }
+
+    if (!requestsChanged && !notifsChanged && !verifChanged) return;
+
+    if (requestsChanged && (role === 'personnel' || role === 'doctor' || role === 'admin')) {
+      const extraFetches = [fetch(`${API_BASE}/clinical-records`)];
+      if (role === 'doctor' || role === 'admin') extraFetches.push(fetch(`${API_BASE}/nurses`));
+      if (role === 'admin') extraFetches.push(fetch(`${API_BASE}/admin/verifications`));
+      const [clinRes, nursesRes, adminVerifRes] = await Promise.all(extraFetches);
+      if (clinRes && clinRes.ok) state.clinicalRecords = await clinRes.json();
+      if (nursesRes && nursesRes.ok) state.nurses = await nursesRes.json();
+      if (adminVerifRes && adminVerifRes.ok) state.adminVerifications = await adminVerifRes.json();
+    }
+    if (requestsChanged && role === 'requester') {
+      const certRes = await fetch(`${API_BASE}/certificates`);
+      if (certRes && certRes.ok) state.certificates = await certRes.json();
+    }
+
+    if (role === 'requester') {
+      renderStudentVerificationBanner(state.currentUser);
+      renderStudentActiveRequest();
+      renderStudentCertificates();
+      renderStudentRequestHistory();
+    } else if (role === 'personnel' || role === 'doctor') {
+      renderPersonnelCounters();
+      if (state.personnelSubTab === 'queue' && !isPersonnelQueueBusy()) {
+        renderPersonnelQueueList();
+      }
+    } else if (role === 'admin') {
+      updateAdminSidebarBadges();
+      if (state.adminSection === 'overview') renderAdminOverviewSection();
+      else if (state.adminSection === 'verifications') renderAdminVerificationsSection();
+    }
+
+    if (window.lucide) window.lucide.createIcons();
+  } catch (_) {
+    // Silent retry on next background poll interval
+  }
+}
+
 async function refreshData(renderAll = true) {
   if (!state.currentUser) return;
 
@@ -1289,9 +1400,13 @@ async function refreshData(renderAll = true) {
       fetch(`${API_BASE}/certificates`, { headers: { 'Authorization': `Bearer ${state.token}` } })
     ]);
 
-    if (reqRes.ok) state.requests = await reqRes.json();
+    if (reqRes.ok) {
+      state.requests = await reqRes.json();
+      state._lastRequestsSig = JSON.stringify(state.requests);
+    }
     if (notifRes.ok) {
       state.notifications = await notifRes.json();
+      state._lastNotifSig = JSON.stringify(state.notifications);
       updateNotificationsUI();
     }
     if (annRes.ok) state.announcements = await annRes.json();
@@ -1352,9 +1467,9 @@ async function refreshData(renderAll = true) {
       if (state.currentUser.role === 'requester') {
         renderStudentVerificationBanner(state.currentUser);
         renderStudentActiveRequest();
-      } else if (state.currentUser.role === 'personnel') {
+      } else if (state.currentUser.role === 'personnel' || state.currentUser.role === 'doctor') {
         renderPersonnelCounters();
-        if (state.personnelSubTab === 'queue') renderPersonnelQueueList();
+        if (state.personnelSubTab === 'queue' && !isPersonnelQueueBusy()) renderPersonnelQueueList();
       } else if (state.currentUser.role === 'admin') {
         updateAdminSidebarBadges();
         if (state.adminSection === 'overview') renderAdminOverviewSection();

@@ -2129,4 +2129,13 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     const latestRender = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
     assert.match(latestRender, /key:\s*ENABLE_DEMO_ACCOUNTS[\s\S]*value:\s*"true"/, 'render.yaml must enable demo accounts for hosted demo');
   });
+
+  test('61. Auto-reload background polling checks state.currentUser, respects document.hidden, supports doctor role, and guards active triage inputs', () => {
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    assert.ok(!latestApp.includes('if (state.token && state.currentUser)'), 'Poll loop must not depend on null state.token');
+    assert.ok(latestApp.includes('async function pollLiveUpdates('), 'Must define pollLiveUpdates helper');
+    assert.ok(latestApp.includes('function isPersonnelQueueBusy('), 'Must define active input / modal guard before re-rendering queue');
+    assert.ok(latestApp.includes('document.hidden'), 'Must pause background polling when tab is hidden');
+    assert.ok(latestApp.includes("state.currentUser.role === 'personnel' || state.currentUser.role === 'doctor'"), 'Partial refresh must include doctor role');
+  });
 });
