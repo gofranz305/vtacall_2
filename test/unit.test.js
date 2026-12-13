@@ -2138,4 +2138,21 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.ok(latestApp.includes('document.hidden'), 'Must pause background polling when tab is hidden');
     assert.ok(latestApp.includes("state.currentUser.role === 'personnel' || state.currentUser.role === 'doctor'"), 'Partial refresh must include doctor role');
   });
+
+  test('62. Auth initialization loader prevents landing flicker on reload, protects routes, and persists sub-tabs across reload', () => {
+    const latestHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+    assert.match(latestHtml, /id="authBootLoader"/, 'index.html must include #authBootLoader');
+    assert.match(latestHtml, /<section id="landingView"[^>]*class="[^"]*\bhidden\b/, '#landingView must start hidden to avoid reload flicker');
+    assert.match(latestHtml, /<nav id="landingTopNav"[^>]*class="[^"]*\bhidden\b/, '#landingTopNav must start hidden before authReady');
+    assert.match(latestHtml, /<div id="headerLoggedOutControls"[^>]*class="[^"]*\bhidden\b/, '#headerLoggedOutControls must start hidden before authReady');
+
+    assert.ok(latestApp.includes('authReady: false'), 'state must track authReady initialization state');
+    assert.ok(latestApp.includes('if (!state.authReady)'), 'renderCurrentView must wait for authReady before revealing landing/auth');
+    assert.ok(latestApp.includes('function parseAppRouteFromHash('), 'Must parse hash sub-routes for reload persistence');
+    assert.ok(latestApp.includes('function syncUrlHashForCurrentState('), 'Must sync URL hash for dashboard sections');
+    assert.ok(latestApp.includes('state._pollInFlight'), 'pollLiveUpdates must deduplicate overlapping requests with _pollInFlight');
+    assert.ok(latestApp.includes('status === 401'), 'pollLiveUpdates must handle 401 expired session cleanly');
+  });
 });

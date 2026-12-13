@@ -37,6 +37,13 @@ window.fetch = (input, init = {}) => {
 let state = {
   currentUser: null,
   token: null,
+  authReady: false,
+  isLoading: true,
+  _pollInFlight: false,
+  _pollTickCount: 0,
+  _lastRequestsSig: '',
+  _lastNotifSig: '',
+  _lastAnnSig: '',
   activeView: 'landing',
   studentSubTab: 'overview',
   personnelSubTab: 'queue',
@@ -72,47 +79,190 @@ let state = {
 };
 
 // =========================================================================
+// ROUTE PERSISTENCE & HASH SYNCHRONIZATION (Prevents reload redirect flicker)
+// =========================================================================
+
+function parseAppRouteFromHash(rawHash = window.location.hash) {
+  const cleaned = String(rawHash || '').replace(/^#\/?/, '').trim();
+  if (!cleaned) return { view: null, subTab: null, verifyCode: '' };
+  if (cleaned.startsWith('verify')) {
+    const queryStr = cleaned.split('?')[1] || '';
+    const params = new URLSearchParams(queryStr);
+    return { view: 'landing', subTab: null, verifyCode: params.get('code') || '' };
+  }
+  const [seg0, seg1] = cleaned.split('/');
+  const head = (seg0 || '').toLowerCase();
+  const sub = (seg1 || '').toLowerCase() || null;
+
+  if (head === 'landing') return { view: 'landing', subTab: null, verifyCode: '' };
+  if (head === 'auth' || head === 'login') return { view: 'auth', authTab: 'login', subTab: null, verifyCode: '' };
+  if (head === 'register') return { view: 'auth', authTab: 'register', subTab: null, verifyCode: '' };
+  if (head === 'profile') return { view: 'profile', subTab: null, verifyCode: '' };
+  if (head === 'dashboard' || head === 'admin') {
+    return { view: 'dashboard', subTab: sub || 'overview', verifyCode: '' };
+  }
+  return { view: null, subTab: null, verifyCode: '' };
+}
+
+function applySubRouteForRole(role, subTab) {
+  if (!subTab) return;
+  if (role === 'requester') {
+    if (['overview', 'announcements', 'settings'].includes(subTab)) {
+      state.studentSubTab = subTab;
+    }
+  } else if (role === 'personnel' || role === 'doctor') {
+    if (['queue', 'certificates', 'announcements', 'settings'].includes(subTab)) {
+      state.personnelSubTab = subTab;
+    }
+  } else if (role === 'admin') {
+    if (['overview', 'users', 'verifications', 'logs', 'reports', 'security', 'data', 'announcements', 'settings'].includes(subTab)) {
+      state.adminSection = subTab;
+    }
+  }
+}
+
+function getCanonicalHashForCurrentState() {
+  if (!state.currentUser) {
+    return state.activeView === 'auth' ? '#auth' : '#landing';
+  }
+  if (state.activeView === 'landing') return '#landing';
+  if (state.activeView === 'auth') return '#auth';
+  if (state.activeView === 'profile') return '#profile';
+  const role = state.currentUser.role;
+  if (role === 'requester') return `#dashboard/${state.studentSubTab || 'overview'}`;
+  if (role === 'personnel' || role === 'doctor') return `#dashboard/${state.personnelSubTab || 'queue'}`;
+  if (role === 'admin') return `#dashboard/${state.adminSection || 'overview'}`;
+  return '#dashboard';
+}
+
+function syncUrlHashForCurrentState() {
+  if (!state.authReady) return;
+  if (window.location.hash && window.location.hash.startsWith('#verify')) return;
+  const nextHash = getCanonicalHashForCurrentState();
+  if (state.currentUser && (state.activeView === 'dashboard' || state.activeView === 'profile')) {
+    try { sessionStorage.setItem('vitacall_last_route', nextHash); } catch (_) {}
+  }
+  if (window.location.hash !== nextHash) {
+    try { history.replaceState(null, '', nextHash); } catch (_) {}
+  }
+}
+
+function isProtectedHash(parsed) {
+  return Boolean(parsed && (parsed.view === 'dashboard' || parsed.view === 'profile'));
+}
+
+// =========================================================================
 // INITIALIZATION
 // =========================================================================
 
 document.addEventListener('DOMContentLoaded', async () => {
   try {
-    // Load public landing info & system settings first
-    await loadPublicLandingInfo();
+    const initialParsed = parseAppRouteFromHash(window.location.hash);
 
-    // Verify HttpOnly cookie session directly with /api/auth/me (no JWT stored in localStorage)
+    // Fetch session & public settings in parallel so auth resolution never waits behind landing info
     localStorage.removeItem('vitacall_token');
-    try {
-      const meRes = await fetch(`${API_BASE}/auth/me`, { credentials: 'same-origin' });
-      if (meRes.ok) {
-        const freshUser = await meRes.json();
-        state.currentUser = freshUser;
-        localStorage.setItem('vitacall_user', JSON.stringify(state.currentUser));
-        applyUserDisplayPreferences();
-        updateAuthUI(true);
-        navigate('dashboard');
-        await refreshData(true);
-      } else {
-        clearSession('landing');
-      }
-    } catch (e) {
-      console.warn('Session verification failed:', e);
-      clearSession('landing');
-    }
+    const [meOutcome] = await Promise.allSettled([
+      fetch(`${API_BASE}/auth/me`, { credentials: 'same-origin' }),
+      loadPublicLandingInfo()
+    ]);
 
-    // Check URL hash for direct certificate verification (#verify?code=...)
-    if (window.location.hash && window.location.hash.startsWith('#verify')) {
-      const params = new URLSearchParams(window.location.hash.split('?')[1] || '');
-      const code = params.get('code');
-      if (code) {
-        navigate('landing');
+    const meRes = meOutcome.status === 'fulfilled' ? meOutcome.value : null;
+    state.authReady = true;
+    state.isLoading = false;
+
+    if (meRes && meRes.ok) {
+      const freshUser = await meRes.json();
+      state.currentUser = freshUser;
+      localStorage.setItem('vitacall_user', JSON.stringify(state.currentUser));
+
+      let targetView = 'dashboard';
+      let targetSubTab = null;
+
+      if (initialParsed.verifyCode || initialParsed.view === 'landing') {
+        targetView = 'landing';
+      } else if (initialParsed.view === 'profile') {
+        targetView = 'profile';
+      } else if (initialParsed.view === 'dashboard') {
+        targetView = 'dashboard';
+        targetSubTab = initialParsed.subTab;
+      } else {
+        // Restore last authenticated route on bare URL reload if present
+        let savedHash = '';
+        try { savedHash = sessionStorage.getItem('vitacall_last_route') || ''; } catch (_) {}
+        const savedParsed = parseAppRouteFromHash(savedHash);
+        if (savedParsed.view === 'profile') {
+          targetView = 'profile';
+        } else if (savedParsed.view === 'dashboard') {
+          targetView = 'dashboard';
+          targetSubTab = savedParsed.subTab;
+        }
+      }
+
+      if (targetSubTab) {
+        applySubRouteForRole(freshUser.role, targetSubTab);
+      }
+
+      applyUserDisplayPreferences();
+      updateAuthUI(true);
+      navigate(targetView);
+      await refreshData(true);
+
+      if (freshUser.mustChangePassword) {
+        const fModal = document.getElementById('forcePasswordChangeModal');
+        if (fModal) fModal.classList.remove('hidden');
+      }
+
+      if (initialParsed.verifyCode) {
         const input = document.getElementById('landingVerifyCodeInput');
         if (input) {
-          input.value = code;
+          input.value = initialParsed.verifyCode;
           verifyPublicCertificate();
         }
       }
+    } else {
+      try { sessionStorage.removeItem('vitacall_last_route'); } catch (_) {}
+      if (initialParsed.verifyCode) {
+        clearSession('landing');
+        const input = document.getElementById('landingVerifyCodeInput');
+        if (input) {
+          input.value = initialParsed.verifyCode;
+          verifyPublicCertificate();
+        }
+      } else if (isProtectedHash(initialParsed)) {
+        clearSession('auth');
+        showToast('Please sign in to access your dashboard.', 'info');
+      } else if (initialParsed.view === 'auth') {
+        clearSession('auth');
+        if (initialParsed.authTab) switchAuthTab(initialParsed.authTab);
+      } else {
+        clearSession('landing');
+      }
     }
+
+    window.addEventListener('hashchange', () => {
+      if (!state.authReady) return;
+      const parsed = parseAppRouteFromHash(window.location.hash);
+      if (!state.currentUser) {
+        if (isProtectedHash(parsed)) {
+          navigate('auth');
+          showToast('Please sign in to access your dashboard.', 'info');
+        } else if (parsed.view === 'auth') {
+          navigate('auth');
+          if (parsed.authTab) switchAuthTab(parsed.authTab);
+        } else if (parsed.view === 'landing') {
+          navigate('landing');
+        }
+        return;
+      }
+      if (parsed.view === 'profile') {
+        navigate('profile');
+      } else if (parsed.view === 'landing') {
+        navigate('landing');
+      } else if (parsed.view === 'dashboard') {
+        if (parsed.subTab) applySubRouteForRole(state.currentUser.role, parsed.subTab);
+        navigate('dashboard');
+      }
+    });
 
     if (window.lucide) window.lucide.createIcons();
 
@@ -161,10 +311,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       }, { passive: true });
     });
 
-    // Live background sync (10s interval when tab is visible + immediate on focus/visibility restore)
+    // Live background sync (12s interval when tab is visible + immediate on focus/visibility restore)
     let _lastLivePollAt = 0;
     const runLivePollTick = async (force = false) => {
-      if (!state.currentUser || state.currentUser.mustChangePassword) return;
+      if (!state.authReady || !state.currentUser || state.currentUser.mustChangePassword) return;
       checkSessionInactivityTimeout();
       if (!state.currentUser || document.hidden) return;
       const nowMs = Date.now();
@@ -172,7 +322,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       _lastLivePollAt = nowMs;
       await pollLiveUpdates();
     };
-    setInterval(() => { runLivePollTick(false); }, 10000);
+    setInterval(() => { runLivePollTick(false); }, 12000);
     window.addEventListener('focus', () => { runLivePollTick(true); });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) runLivePollTick(true);
@@ -389,8 +539,15 @@ function checkSessionInactivityTimeout() {
 function clearSession(targetView = 'landing') {
   state.token = null;
   state.currentUser = null;
+  state.studentSubTab = 'overview';
+  state.personnelSubTab = 'queue';
+  state.adminSection = 'overview';
+  state._lastRequestsSig = '';
+  state._lastNotifSig = '';
+  state._lastAnnSig = '';
   localStorage.removeItem('vitacall_token');
   localStorage.removeItem('vitacall_user');
+  try { sessionStorage.removeItem('vitacall_last_route'); } catch (_) {}
   document.body.classList.remove('compact-mode', 'high-contrast-mode');
 
   // Clear registration and login form inputs and default back to Sign In tab
@@ -1067,6 +1224,7 @@ function navigate(viewName) {
 }
 
 function renderCurrentView() {
+  const bootLoader = document.getElementById('authBootLoader');
   const vLanding = document.getElementById('landingView');
   const vAuth = document.getElementById('authView');
   const vStudent = document.getElementById('viewStudentDashboard');
@@ -1078,9 +1236,24 @@ function renderCurrentView() {
   const sidebarNav = document.getElementById('sidebarNav');
   const mobileToggleBtn = document.getElementById('mobileSidebarToggleBtn');
   const landingTopNav = document.getElementById('landingTopNav');
+  const headerLoggedOutControls = document.getElementById('headerLoggedOutControls');
   const headerBackToDash = document.getElementById('headerBackToDashboardBtn');
 
   [vLanding, vAuth, vStudent, vPersonnel, vAdmin, vProfile].forEach(el => el && el.classList.add('hidden'));
+
+  if (!state.authReady) {
+    if (bootLoader) bootLoader.classList.remove('hidden');
+    if (landingTopNav) landingTopNav.classList.add('hidden');
+    if (headerLoggedOutControls) headerLoggedOutControls.classList.add('hidden');
+    if (globalAnnBar) globalAnnBar.classList.add('hidden');
+    return;
+  }
+
+  if (bootLoader) bootLoader.classList.add('hidden');
+
+  if (!state.currentUser && (state.activeView === 'dashboard' || state.activeView === 'profile' || state.activeView === 'admin')) {
+    state.activeView = 'auth';
+  }
 
   const isLandingOrAuth = !state.currentUser || state.activeView === 'landing' || state.activeView === 'auth';
 
@@ -1101,6 +1274,9 @@ function renderCurrentView() {
   if (landingTopNav) {
     landingTopNav.classList.toggle('hidden', !isLandingOrAuth);
   }
+  if (headerLoggedOutControls) {
+    headerLoggedOutControls.classList.toggle('hidden', Boolean(state.currentUser));
+  }
   if (headerBackToDash) {
     const showBackBtn = Boolean(state.currentUser && state.activeView === 'landing');
     headerBackToDash.classList.toggle('hidden', !showBackBtn);
@@ -1109,6 +1285,7 @@ function renderCurrentView() {
 
   updateSidebarNavHighlight();
   updateMobileNavHighlight();
+  syncUrlHashForCurrentState();
 
   if (state.activeView === 'landing') {
     if (globalAnnBar) globalAnnBar.classList.add('hidden');
@@ -1301,21 +1478,54 @@ function isPersonnelQueueBusy() {
   return false;
 }
 
+function isAdminWorkspaceBusy() {
+  for (const mId of ['adminUserModal', 'adminRecordModal', 'adminCorReviewModal', 'adminResetPasswordModal', 'userPermissionsModal', 'confirmActionModal']) {
+    const m = document.getElementById(mId);
+    if (m && !m.classList.contains('hidden')) return true;
+  }
+  const adminSec = document.getElementById('viewAdminDashboard');
+  if (adminSec && document.activeElement && adminSec.contains(document.activeElement)) {
+    const tag = document.activeElement.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return true;
+  }
+  return false;
+}
+
 async function pollLiveUpdates() {
-  if (!state.currentUser || state.currentUser.mustChangePassword) return;
+  if (!state.currentUser || state.currentUser.mustChangePassword || state._pollInFlight) return;
+  state._pollInFlight = true;
+  state._pollTickCount = (state._pollTickCount || 0) + 1;
   const role = state.currentUser.role;
   try {
     const fetches = [
-      fetch(`${API_BASE}/requests`),
-      fetch(`${API_BASE}/notifications`)
+      fetch(`${API_BASE}/requests`, { credentials: 'same-origin' }),
+      fetch(`${API_BASE}/notifications`, { credentials: 'same-origin' })
     ];
-    if (role === 'requester' && state.currentUser.verificationStatus !== 'verified') {
-      fetches.push(fetch(`${API_BASE}/verification/status`));
+    const checkAnnouncements = state._pollTickCount % 2 === 0;
+    if (checkAnnouncements) {
+      fetches.push(fetch(`${API_BASE}/announcements`, { credentials: 'same-origin' }));
     }
-    const [reqRes, notifRes, verifRes] = await Promise.all(fetches);
+    const checkVerif = role === 'requester' && state.currentUser.verificationStatus !== 'verified';
+    if (checkVerif) {
+      fetches.push(fetch(`${API_BASE}/verification/status`, { credentials: 'same-origin' }));
+    }
+
+    const responses = await Promise.all(fetches);
+    let idx = 0;
+    const reqRes = responses[idx++];
+    const notifRes = responses[idx++];
+    const annRes = checkAnnouncements ? responses[idx++] : null;
+    const verifRes = checkVerif ? responses[idx++] : null;
+
+    if ((reqRes && reqRes.status === 401) || (notifRes && notifRes.status === 401)) {
+      clearSession('auth');
+      showToast('Your session has expired. Please sign in again.', 'warning');
+      return;
+    }
 
     let requestsChanged = false;
     let notifsChanged = false;
+    let annChanged = false;
     let verifChanged = false;
 
     if (reqRes && reqRes.ok) {
@@ -1339,6 +1549,16 @@ async function pollLiveUpdates() {
       }
     }
 
+    if (annRes && annRes.ok) {
+      const nextAnn = await annRes.json();
+      const nextAnnSig = JSON.stringify(nextAnn);
+      if (nextAnnSig !== state._lastAnnSig) {
+        state._lastAnnSig = nextAnnSig;
+        state.announcements = nextAnn;
+        annChanged = true;
+      }
+    }
+
     if (verifRes && verifRes.ok) {
       const vData = await verifRes.json();
       if (vData.verificationStatus && vData.verificationStatus !== state.currentUser.verificationStatus) {
@@ -1351,19 +1571,38 @@ async function pollLiveUpdates() {
       }
     }
 
-    if (!requestsChanged && !notifsChanged && !verifChanged) return;
+    if (!requestsChanged && !notifsChanged && !annChanged && !verifChanged) return;
 
-    if (requestsChanged && (role === 'personnel' || role === 'doctor' || role === 'admin')) {
-      const extraFetches = [fetch(`${API_BASE}/clinical-records`)];
-      if (role === 'doctor' || role === 'admin') extraFetches.push(fetch(`${API_BASE}/nurses`));
-      if (role === 'admin') extraFetches.push(fetch(`${API_BASE}/admin/verifications`));
-      const [clinRes, nursesRes, adminVerifRes] = await Promise.all(extraFetches);
+    if (annChanged) {
+      renderGlobalAnnouncementsBar();
+    }
+
+    if ((requestsChanged || notifsChanged) && (role === 'personnel' || role === 'doctor' || role === 'admin')) {
+      const extraFetches = [fetch(`${API_BASE}/clinical-records`, { credentials: 'same-origin' })];
+      if (role === 'doctor' || role === 'admin') extraFetches.push(fetch(`${API_BASE}/nurses`, { credentials: 'same-origin' }));
+      if (role === 'admin') {
+        extraFetches.push(
+          fetch(`${API_BASE}/admin/stats`, { credentials: 'same-origin' }),
+          fetch(`${API_BASE}/admin/verifications`, { credentials: 'same-origin' }),
+          fetch(`${API_BASE}/admin/password-reset-tickets`, { credentials: 'same-origin' })
+        );
+      }
+      const extraRes = await Promise.all(extraFetches);
+      let eIdx = 0;
+      const clinRes = extraRes[eIdx++];
+      const nursesRes = (role === 'doctor' || role === 'admin') ? extraRes[eIdx++] : null;
+      const statsRes = role === 'admin' ? extraRes[eIdx++] : null;
+      const adminVerifRes = role === 'admin' ? extraRes[eIdx++] : null;
+      const ticketsRes = role === 'admin' ? extraRes[eIdx++] : null;
+
       if (clinRes && clinRes.ok) state.clinicalRecords = await clinRes.json();
       if (nursesRes && nursesRes.ok) state.nurses = await nursesRes.json();
+      if (statsRes && statsRes.ok) state.stats = await statsRes.json();
       if (adminVerifRes && adminVerifRes.ok) state.adminVerifications = await adminVerifRes.json();
+      if (ticketsRes && ticketsRes.ok) state.adminResetTickets = await ticketsRes.json();
     }
-    if (requestsChanged && role === 'requester') {
-      const certRes = await fetch(`${API_BASE}/certificates`);
+    if ((requestsChanged || notifsChanged) && role === 'requester') {
+      const certRes = await fetch(`${API_BASE}/certificates`, { credentials: 'same-origin' });
       if (certRes && certRes.ok) state.certificates = await certRes.json();
     }
 
@@ -1372,20 +1611,38 @@ async function pollLiveUpdates() {
       renderStudentActiveRequest();
       renderStudentCertificates();
       renderStudentRequestHistory();
+      if (annChanged && state.studentSubTab === 'announcements') {
+        renderRoleAnnouncementsList('studentAnnouncementsList', 'requester');
+      }
     } else if (role === 'personnel' || role === 'doctor') {
       renderPersonnelCounters();
       if (state.personnelSubTab === 'queue' && !isPersonnelQueueBusy()) {
         renderPersonnelQueueList();
+      } else if (state.personnelSubTab === 'certificates' && !isPersonnelQueueBusy()) {
+        renderPersonnelCertificatesList();
+      } else if (annChanged && state.personnelSubTab === 'announcements') {
+        renderRoleAnnouncementsList('personnelAnnouncementsList', 'personnel');
       }
     } else if (role === 'admin') {
       updateAdminSidebarBadges();
-      if (state.adminSection === 'overview') renderAdminOverviewSection();
-      else if (state.adminSection === 'verifications') renderAdminVerificationsSection();
+      if (!isAdminWorkspaceBusy()) {
+        if (state.adminSection === 'overview') {
+          renderAdminOverviewSection();
+          renderAdminResetTickets();
+        } else if (state.adminSection === 'users') {
+          renderAdminResetTickets();
+          renderAdminUsersTable();
+        } else if (state.adminSection === 'verifications') {
+          renderAdminVerificationsSection();
+        }
+      }
     }
 
     if (window.lucide) window.lucide.createIcons();
   } catch (_) {
     // Silent retry on next background poll interval
+  } finally {
+    state._pollInFlight = false;
   }
 }
 
@@ -1409,7 +1666,10 @@ async function refreshData(renderAll = true) {
       state._lastNotifSig = JSON.stringify(state.notifications);
       updateNotificationsUI();
     }
-    if (annRes.ok) state.announcements = await annRes.json();
+    if (annRes.ok) {
+      state.announcements = await annRes.json();
+      state._lastAnnSig = JSON.stringify(state.announcements);
+    }
     if (certRes.ok) state.certificates = await certRes.json();
 
     if (state.currentUser.role === 'admin' || state.currentUser.role === 'personnel' || state.currentUser.role === 'doctor') {
@@ -1975,6 +2235,7 @@ function switchStudentTab(tab) {
 
   updateSidebarNavHighlight();
   updateMobileNavHighlight();
+  syncUrlHashForCurrentState();
 
   if (window.lucide) window.lucide.createIcons();
 }
@@ -2533,6 +2794,7 @@ function switchPersonnelTab(tab) {
 
   updateSidebarNavHighlight();
   updateMobileNavHighlight();
+  syncUrlHashForCurrentState();
 
   if (window.lucide) window.lucide.createIcons();
 }
@@ -4740,6 +5002,7 @@ function switchAdminSection(sectionName) {
 
   updateSidebarNavHighlight();
   updateMobileNavHighlight();
+  syncUrlHashForCurrentState();
 
   if (window.lucide) window.lucide.createIcons();
 }
