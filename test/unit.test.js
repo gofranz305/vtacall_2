@@ -2155,4 +2155,19 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.ok(latestApp.includes('state._pollInFlight'), 'pollLiveUpdates must deduplicate overlapping requests with _pollInFlight');
     assert.ok(latestApp.includes('status === 401'), 'pollLiveUpdates must handle 401 expired session cleanly');
   });
+
+  test('63. Check-up request form resets only after successful submission and prevents duplicate submits', () => {
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const fnStart = latestApp.indexOf('function resetCheckupRequestForm(');
+    const fnEnd = latestApp.indexOf('function handleFabClick(');
+    assert.ok(fnStart > -1 && fnEnd > fnStart, 'Check-up request helpers must exist');
+    const block = latestApp.slice(fnStart, fnEnd);
+
+    assert.ok(block.includes('form.reset()'), 'resetCheckupRequestForm must reset #newRequestForm');
+    assert.ok(block.includes('_submittingCheckupRequest'), 'submitCheckupRequest must prevent duplicate in-flight submits');
+
+    const failPos = block.indexOf('if (!res.ok)');
+    const resetCallPos = block.indexOf('resetCheckupRequestForm();', failPos);
+    assert.ok(failPos > -1 && resetCallPos > failPos, 'resetCheckupRequestForm() must run only after server confirms success');
+  });
 });

@@ -560,6 +560,7 @@ function clearSession(targetView = 'landing') {
   switchAuthTab('login');
 
   updateAuthUI(false);
+  resetCheckupRequestForm();
   navigate(targetView);
 }
 
@@ -7598,6 +7599,34 @@ function downloadCsvFile(filename, rows) {
 // 7. CHECKUP REQUEST SUBMISSION
 // =========================================================================
 
+let _submittingCheckupRequest = false;
+
+function resetCheckupRequestForm() {
+  const form = document.getElementById('newRequestForm');
+  if (form) form.reset();
+
+  document.querySelectorAll('#newRequestForm input[name="symptom"]').forEach(cb => {
+    cb.checked = false;
+  });
+  const moderateRadio = document.querySelector('#newRequestForm input[name="urgency"][value="moderate"]');
+  document.querySelectorAll('#newRequestForm input[name="urgency"]').forEach(r => {
+    r.checked = Boolean(moderateRadio && r === moderateRadio);
+  });
+
+  const tempEl = document.getElementById('reqTempInput');
+  const detailsEl = document.getElementById('reqDetails');
+  const prefTimeEl = document.getElementById('reqPreferredTime');
+  const canWalkEl = document.getElementById('reqCanWalk');
+  const companionEl = document.getElementById('reqHasCompanion');
+
+  if (tempEl) tempEl.value = '';
+  if (detailsEl) detailsEl.value = '';
+  if (prefTimeEl) prefTimeEl.selectedIndex = 0;
+  if (canWalkEl) canWalkEl.checked = false;
+  if (companionEl) companionEl.checked = false;
+  hideErrorMsg('requestError');
+}
+
 function openRequestModal() {
   const user = state.currentUser;
   if (!user) return;
@@ -7628,6 +7657,7 @@ function closeRequestModal() {
 
 async function submitCheckupRequest(e) {
   e.preventDefault();
+  if (_submittingCheckupRequest) return;
 
   const selectedSymptoms = Array.from(document.querySelectorAll('input[name="symptom"]:checked')).map(cb => cb.value);
   if (selectedSymptoms.length === 0) {
@@ -7636,10 +7666,12 @@ async function submitCheckupRequest(e) {
   }
 
   hideErrorMsg('requestError');
+  _submittingCheckupRequest = true;
   setButtonLoading('btnSubmitRequest', true);
 
+  const checkedUrgency = document.querySelector('input[name="urgency"]:checked');
   const payload = {
-    urgency: document.querySelector('input[name="urgency"]:checked').value,
+    urgency: checkedUrgency ? checkedUrgency.value : 'moderate',
     symptoms: selectedSymptoms,
     symptomDetails: document.getElementById('reqDetails').value,
     temperature: document.getElementById('reqTempInput').value,
@@ -7667,6 +7699,7 @@ async function submitCheckupRequest(e) {
       return;
     }
 
+    resetCheckupRequestForm();
     closeRequestModal();
     showToast('Checkup request submitted! Health personnel notified.', 'success');
     await refreshData(true);
@@ -7674,6 +7707,7 @@ async function submitCheckupRequest(e) {
     console.error('Request submission error:', err);
     showErrorMsg('requestError', 'Server communication error. Please try again.');
   } finally {
+    _submittingCheckupRequest = false;
     setButtonLoading('btnSubmitRequest', false);
   }
 }
