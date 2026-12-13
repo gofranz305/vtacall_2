@@ -2864,21 +2864,21 @@ function renderPersonnelQueueList() {
         const fnName = req.needsReassignment ? 'reassignRequestToNurse' : 'assignRequestToNurse';
         const btnLabel = req.needsReassignment ? 'Reassign Nurse' : 'Assign to Campus Nurse';
         actionControlsHtml = `
-          <div class="flex flex-wrap items-center gap-2">
-            <select id="assignNurseSelect_${escHtml(req.id)}" class="px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800">
+          <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full min-w-0">
+            <select id="assignNurseSelect_${escHtml(req.id)}" class="w-full sm:w-auto sm:max-w-xs min-w-0 px-2.5 py-2 sm:py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 truncate">
               ${nurseOpts}
             </select>
-            <input type="text" id="assignNurseNotes_${escHtml(req.id)}" placeholder="Triage note for nurse (optional)..." class="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs w-44 sm:w-56">
-            <button data-fn="${fnName}" data-a1="${escHtml(req.id)}" class="bg-blue-700 hover:bg-blue-800 text-white font-bold px-3.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 transition shadow-sm">
-              <i data-lucide="user-check" class="w-3.5 h-3.5"></i>
+            <input type="text" id="assignNurseNotes_${escHtml(req.id)}" placeholder="Triage note for nurse (optional)..." class="w-full sm:w-56 min-w-0 px-2.5 py-2 sm:py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs">
+            <button data-fn="${fnName}" data-a1="${escHtml(req.id)}" class="w-full sm:w-auto bg-blue-700 hover:bg-blue-800 text-white font-bold px-3.5 py-2 sm:py-1.5 rounded-lg text-xs flex items-center justify-center gap-1.5 transition shadow-sm flex-shrink-0">
+              <i data-lucide="user-check" class="w-3.5 h-3.5 flex-shrink-0"></i>
               <span>${btnLabel}</span>
             </button>
           </div>
         `;
       } else if (req.status === 'awaiting_doctor') {
         actionControlsHtml = `
-          <button data-fn="openDoctorValidateModal" data-a1="${escHtml(req.id)}" class="bg-gradient-to-r from-blue-700 to-indigo-800 hover:from-blue-800 hover:to-indigo-900 text-white font-extrabold px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 transition shadow-md">
-            <i data-lucide="pen-tool" class="w-3.5 h-3.5 text-ustp-goldLight"></i>
+          <button data-fn="openDoctorValidateModal" data-a1="${escHtml(req.id)}" class="w-full sm:w-auto bg-gradient-to-r from-blue-700 to-indigo-800 hover:from-blue-800 hover:to-indigo-900 text-white font-extrabold px-4 py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 transition shadow-md max-w-full">
+            <i data-lucide="pen-tool" class="w-3.5 h-3.5 text-ustp-goldLight flex-shrink-0"></i>
             <span>Review &amp; Validate Checkup (Diagnose &amp; Sign)</span>
           </button>
         `;
@@ -2948,7 +2948,7 @@ function renderPersonnelQueueList() {
     }
 
     return `
-      <div class="bg-white rounded-2xl p-5 border-2 ${isUrgent ? 'border-rose-300 shadow-md' : 'border-slate-200/90 shadow-sm'} hover:shadow-md transition space-y-3.5">
+      <div class="bg-white rounded-2xl p-4 sm:p-5 border-2 ${isUrgent ? 'border-rose-300 shadow-md' : 'border-slate-200/90 shadow-sm'} hover:shadow-md transition space-y-3.5 overflow-hidden">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
           <div class="flex items-center space-x-2 flex-wrap gap-y-1">
             <span class="font-mono font-bold text-xs text-slate-500">${req.id}</span>
@@ -2985,13 +2985,13 @@ function renderPersonnelQueueList() {
         </div>
         ${returnAlertHtml}
         ${nurseDraftSummaryHtml}
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-          <div class="text-xs">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+          <div class="text-xs min-w-0">
             <span class="text-slate-400 font-medium">Status:</span>
             <span class="font-bold text-slate-800 uppercase ml-1">${req.status.replace(/_/g, ' ')}</span>
             ${req.assignedTo ? `<span class="text-slate-500 text-[11px] ml-1">(${req.assignedTo.name})</span>` : ''}
           </div>
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
             ${actionControlsHtml}
           </div>
         </div>
