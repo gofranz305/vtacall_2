@@ -51,6 +51,9 @@ let state = {
   announcements: [],
   adminUsers: [],
   adminResetTickets: [],
+  adminVerifications: [],
+  activeCorReview: null,
+  _corPreviewObjectUrl: null,
   securityData: null,
   backups: [],
   systemSettings: null,
@@ -217,11 +220,6 @@ async function loadPublicLandingInfo() {
     if (Array.isArray(data.announcements)) {
       if (!state.token) state.announcements = data.announcements;
       renderLandingAnnouncements(data.announcements);
-    }
-
-    const demoBox = document.getElementById('quickTestAccountsBox');
-    if (demoBox && data.demoAccountsEnabled !== undefined) {
-      demoBox.classList.toggle('hidden', !data.demoAccountsEnabled);
     }
   } catch (err) {
     console.warn('Could not load public landing info:', err);
@@ -552,19 +550,11 @@ function switchAuthTab(tab) {
 }
 
 function prefillLogin(email, password = 'password123') {
-  hideErrorMsg('loginError');
-  const emailEl = document.getElementById('loginEmail');
-  const pwdEl = document.getElementById('loginPassword');
-  if (emailEl) emailEl.value = email;
-  if (pwdEl) pwdEl.value = password;
+  document.getElementById('loginEmail').value = email;
+  document.getElementById('loginPassword').value = password;
   switchAuthTab('login');
-  const form = document.getElementById('loginForm');
   const submitBtn = document.getElementById('btnLoginSubmit');
-  if (form && typeof form.requestSubmit === 'function') {
-    form.requestSubmit(submitBtn || undefined);
-  } else if (submitBtn) {
-    submitBtn.click();
-  }
+  if (submitBtn) submitBtn.click();
 }
 
 // =========================================================================
@@ -1027,6 +1017,15 @@ function navigate(viewName) {
       state.personnelSubTab = 'queue';
     }
     targetSection = 'personnelQueueList';
+  } else if (viewName === 'verifications') {
+    targetView = 'dashboard';
+    if (state.currentUser && state.currentUser.role === 'admin') {
+      state.adminSection = 'verifications';
+      targetSection = 'adminSectionVerifications';
+    } else if (state.currentUser && state.currentUser.role === 'requester') {
+      state.studentSubTab = 'overview';
+      targetSection = 'studentVerificationBanner';
+    }
   } else if (viewName && typeof viewName === 'string' && viewName.startsWith('request:')) {
     targetView = 'dashboard';
     if (state.currentUser && state.currentUser.role === 'requester') {
@@ -1308,18 +1307,20 @@ async function refreshData(renderAll = true) {
     }
 
     if (state.currentUser.role === 'admin') {
-      const [auditRes, usersRes, secRes, recRes, setRes, ticketsRes] = await Promise.all([
+      const [auditRes, usersRes, secRes, recRes, setRes, ticketsRes, verifRes] = await Promise.all([
         fetch(`${API_BASE}/admin/audit-logs`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
         fetch(`${API_BASE}/admin/users`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
         fetch(`${API_BASE}/admin/security`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
         fetch(`${API_BASE}/admin/records`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
         fetch(`${API_BASE}/admin/settings`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
-        fetch(`${API_BASE}/admin/password-reset-tickets`, { headers: { 'Authorization': `Bearer ${state.token}` } })
+        fetch(`${API_BASE}/admin/password-reset-tickets`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
+        fetch(`${API_BASE}/admin/verifications`, { headers: { 'Authorization': `Bearer ${state.token}` } })
       ]);
 
       if (auditRes.ok) state.auditLogs = await auditRes.json();
       if (usersRes.ok) state.adminUsers = await usersRes.json();
       if (ticketsRes && ticketsRes.ok) state.adminResetTickets = await ticketsRes.json();
+      if (verifRes && verifRes.ok) state.adminVerifications = await verifRes.json();
       if (secRes.ok) state.securityData = await secRes.json();
       if (recRes.ok) {
         const rData = await recRes.json();
@@ -1344,6 +1345,7 @@ async function refreshData(renderAll = true) {
       renderCurrentView();
     } else {
       if (state.currentUser.role === 'requester') {
+        renderStudentVerificationBanner(state.currentUser);
         renderStudentActiveRequest();
       } else if (state.currentUser.role === 'personnel') {
         renderPersonnelCounters();
@@ -1926,9 +1928,190 @@ function renderStudentDashboard() {
   if (phoneEl) phoneEl.textContent = user.phone || 'N/A';
 
   switchStudentTab(state.studentSubTab || 'overview');
+  renderStudentVerificationBanner(user);
   renderStudentActiveRequest();
   renderStudentCertificates();
   renderStudentRequestHistory();
+}
+
+function getEffectiveStudentVerificationStatus(user) {
+  if (!user) return 'unverified';
+  if (user.role !== 'requester') return 'verified';
+  return user.verificationStatus || 'unverified';
+}
+
+function renderStudentVerificationBanner(user) {
+  const banner = document.getElementById('studentVerificationBanner');
+  const heroBtn = document.getElementById('studentHeroReqBtn');
+  const heroLockNote = document.getElementById('studentHeroReqLockNote');
+  if (!user) return;
+
+  const vStatus = getEffectiveStudentVerificationStatus(user);
+  const isVerified = vStatus === 'verified';
+
+  if (heroBtn) {
+    heroBtn.disabled = !isVerified;
+    heroBtn.classList.toggle('opacity-55', !isVerified);
+    heroBtn.classList.toggle('cursor-not-allowed', !isVerified);
+    heroBtn.title = isVerified
+      ? 'Request an off-site medical checkup'
+      : (vStatus === 'pending'
+          ? 'Your COR is under review by a clinic administrator.'
+          : 'Verify your account by uploading your COR before requesting a checkup.');
+  }
+  if (heroLockNote) {
+    heroLockNote.classList.toggle('hidden', isVerified);
+    if (vStatus === 'pending') {
+      heroLockNote.textContent = 'COR review in progress — checkup requests unlock once approved.';
+    } else if (vStatus === 'rejected') {
+      heroLockNote.textContent = 'COR rejected — please re-upload a valid COR below to unlock checkups.';
+    } else {
+      heroLockNote.textContent = 'Account verification required before requesting a checkup.';
+    }
+  }
+
+  if (!banner) return;
+
+  if (isVerified) {
+    banner.innerHTML = '';
+    banner.classList.add('hidden');
+    return;
+  }
+
+  banner.classList.remove('hidden');
+
+  if (vStatus === 'pending') {
+    const uploadedStr = user.corUploadedAt ? new Date(user.corUploadedAt).toLocaleString() : 'Recently';
+    banner.innerHTML = `
+      <div class="bg-blue-50 border-2 border-blue-200 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="flex items-start gap-3">
+          <div class="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center flex-shrink-0">
+            <i data-lucide="clock" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-extrabold text-blue-950 text-sm sm:text-base">Your COR is under review</h3>
+            <p class="text-xs text-blue-900 mt-0.5">
+              We received your Certificate of Registration (${escHtml(uploadedStr)}). A clinic administrator will verify your student details shortly. Checkup requests are temporarily locked until approved.
+            </p>
+          </div>
+        </div>
+        <span class="px-3 py-1.5 rounded-full bg-blue-100 border border-blue-300 text-blue-900 font-bold text-[11px] uppercase tracking-wide self-start sm:self-center">Pending Verification</span>
+      </div>
+    `;
+    if (window.lucide) window.lucide.createIcons();
+    return;
+  }
+
+  const isRejected = vStatus === 'rejected';
+  banner.innerHTML = `
+    <div class="bg-amber-50 border-2 border-amber-300 rounded-2xl p-5 shadow-sm space-y-4">
+      <div class="flex items-start gap-3">
+        <div class="w-10 h-10 rounded-xl bg-amber-200 text-amber-900 flex items-center justify-center flex-shrink-0">
+          <i data-lucide="shield-alert" class="w-5 h-5"></i>
+        </div>
+        <div class="flex-1 min-w-0">
+          <h3 class="font-extrabold text-amber-950 text-sm sm:text-base">Verify your account to request a checkup</h3>
+          <p class="text-xs text-amber-900 mt-0.5">
+            Upload your current USTP Certificate of Registration (COR) as a JPG, PNG, WebP, or PDF (max 2 MB). Once reviewed and approved, your COR file is deleted for privacy.
+          </p>
+          ${isRejected && user.verificationRejectReason ? `
+            <div class="mt-2.5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-900">
+              <strong class="font-bold">Previous submission rejected:</strong> ${escHtml(user.verificationRejectReason)}
+            </div>
+          ` : ''}
+        </div>
+      </div>
+
+      <form id="corUploadForm" data-csp-submit="submitCorUpload(event)" class="bg-white rounded-xl p-4 border border-amber-200 space-y-3 text-xs">
+        <div class="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div class="flex-1">
+            <label for="corFileInput" class="block font-bold text-slate-700 mb-1">Select COR File (JPG, PNG, WebP, or PDF — max 2 MB)</label>
+            <input type="file" id="corFileInput" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" required
+              class="w-full text-xs text-slate-700 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-ustp-navy file:text-white hover:file:bg-ustp-navyLight cursor-pointer">
+          </div>
+          <button type="submit" id="btnSubmitCor"
+            class="px-5 py-2.5 rounded-xl bg-ustp-navy hover:bg-ustp-navyLight text-white font-bold text-xs shadow-sm transition flex items-center justify-center gap-1.5 flex-shrink-0 self-end sm:self-center">
+            <i data-lucide="upload" class="w-4 h-4 text-ustp-goldLight"></i>
+            <span>${isRejected ? 'Re-submit COR' : 'Submit COR'}</span>
+          </button>
+        </div>
+        <div id="corUploadError" class="hidden bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-lg font-medium"></div>
+      </form>
+    </div>
+  `;
+  if (window.lucide) window.lucide.createIcons();
+}
+
+async function submitCorUpload(e) {
+  e.preventDefault();
+  const fileInput = document.getElementById('corFileInput');
+  const errEl = document.getElementById('corUploadError');
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  const file = fileInput && fileInput.files && fileInput.files[0];
+  if (!file) {
+    if (errEl) {
+      errEl.textContent = 'Please select your COR document (JPG, PNG, WebP, or PDF).';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  const MAX_BYTES = 2 * 1024 * 1024;
+  if (file.size > MAX_BYTES) {
+    if (errEl) {
+      errEl.textContent = 'File exceeds the 2 MB limit. Please upload a smaller COR image or PDF.';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  setButtonLoading('btnSubmitCor', true);
+  try {
+    const fileData = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not read the selected file.'));
+      reader.readAsDataURL(file);
+    });
+
+    const res = await fetch(`${API_BASE}/verification/cor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${state.token}` },
+      body: JSON.stringify({ fileData, fileName: file.name })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (errEl) {
+        errEl.textContent = data.error || 'Failed to upload COR.';
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+
+    if (data.user) {
+      state.currentUser = data.user;
+      localStorage.setItem('vitacall_user', JSON.stringify(data.user));
+    } else if (state.currentUser) {
+      state.currentUser.verificationStatus = 'pending';
+      state.currentUser.corUploadedAt = data.corUploadedAt || new Date().toISOString();
+      localStorage.setItem('vitacall_user', JSON.stringify(state.currentUser));
+    }
+
+    showToast(data.message || 'COR uploaded! Pending clinic review.', 'success');
+    await refreshData(true);
+  } catch (err) {
+    console.error('COR upload error:', err);
+    if (errEl) {
+      errEl.textContent = err.message || 'Server error uploading COR.';
+      errEl.classList.remove('hidden');
+    }
+  } finally {
+    setButtonLoading('btnSubmitCor', false);
+  }
 }
 
 function renderStudentActiveRequest() {
@@ -1941,19 +2124,20 @@ function renderStudentActiveRequest() {
   );
 
   if (!activeReq) {
+    const isVerified = getEffectiveStudentVerificationStatus(state.currentUser) === 'verified';
     container.innerHTML = `
       <div class="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4">
         <div class="flex items-center space-x-3.5">
-          <div class="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center flex-shrink-0">
-            <i data-lucide="check-circle-2" class="w-6 h-6"></i>
+          <div class="w-12 h-12 rounded-xl ${isVerified ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600'} flex items-center justify-center flex-shrink-0">
+            <i data-lucide="${isVerified ? 'check-circle-2' : 'lock'}" class="w-6 h-6"></i>
           </div>
           <div>
-            <h3 class="font-bold text-slate-900 text-sm sm:text-base">No active checkup request in progress</h3>
-            <p class="text-xs text-slate-500 mt-0.5">Feeling sick in your boarding house? Request an off-site medical checkup from the campus clinic anytime.</p>
+            <h3 class="font-bold text-slate-900 text-sm sm:text-base">${isVerified ? 'No active checkup request in progress' : 'Checkup requests locked until verified'}</h3>
+            <p class="text-xs text-slate-500 mt-0.5">${isVerified ? 'Feeling sick in your boarding house? Request an off-site medical checkup from the campus clinic anytime.' : 'Please complete COR account verification above before submitting a checkup request.'}</p>
           </div>
         </div>
-        <button data-fn="openRequestModal" class="w-full sm:w-auto bg-ustp-navy hover:bg-ustp-navyLight text-white px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 flex-shrink-0">
-          <i data-lucide="plus" class="w-4 h-4"></i>
+        <button data-fn="openRequestModal" ${isVerified ? '' : 'disabled'} class="w-full sm:w-auto ${isVerified ? 'bg-ustp-navy hover:bg-ustp-navyLight text-white' : 'bg-slate-200 text-slate-500 cursor-not-allowed'} px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 flex-shrink-0">
+          <i data-lucide="${isVerified ? 'plus' : 'lock'}" class="w-4 h-4"></i>
           <span>New Checkup Request</span>
         </button>
       </div>
@@ -3787,7 +3971,7 @@ function drawDeterministicQrPattern(ctx, x, y, size, seedStr) {
   drawFinder(cells - 7, 0);
 
   let hash = 2166136261;
-  const s = String(seedStr || 'USTP-VC-98421');
+  const s = String(seedStr || '');
   for (let i = 0; i < s.length; i++) {
     hash ^= s.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
@@ -3807,6 +3991,9 @@ function drawDeterministicQrPattern(ctx, x, y, size, seedStr) {
 }
 
 async function renderCertificateToCanvas(cert) {
+  if (!cert || !String(cert.studentName || '').trim() || !String(cert.verificationCode || cert.id || '').trim()) {
+    throw new Error('Certificate is missing required student name or verification code.');
+  }
   const W = 1240;
   const H = 1754;
   const canvas = document.createElement('canvas');
@@ -3873,7 +4060,7 @@ async function renderCertificateToCanvas(cert) {
   ctx.font = '900 38px Georgia, "Times New Roman", serif';
   ctx.fillText('MEDICAL CERTIFICATE', W / 2, 260);
 
-  const code = cert.verificationCode || cert.id || 'USTP-VC-98421';
+  const code = String(cert.verificationCode || cert.id).trim();
   const issuedDate = new Date(cert.issuedAt || Date.now()).toLocaleDateString('en-US', {
     year: 'numeric', month: 'long', day: 'numeric'
   });
@@ -3901,10 +4088,10 @@ async function renderCertificateToCanvas(cert) {
   ctx.fillText('TO WHOM IT MAY CONCERN:', leftX, y);
   y += 44;
 
-  const studentName = cert.studentName || 'Harvey Lloyd Pagtalunan';
-  const studentId = cert.studentId || '2023-30192';
-  const course = cert.courseAndYear || 'BS Information Technology - 3rd Year';
-  const address = cert.boardingHouse || 'Villa Rosa Boarding House (Rm 4), Purok 2, Looc, Villanueva';
+  const studentName = String(cert.studentName).trim();
+  const studentId = cert.studentId || 'N/A';
+  const course = cert.courseAndYear || 'N/A';
+  const address = cert.boardingHouse || 'N/A';
 
   const bodyParagraph = `This is to certify that ${studentName}, bearing Student Identification Number ${studentId}, enrolled in ${course}, residing at ${address}, was physically examined by the USTP Health & Wellness Off-Site Medical Team on ${issuedDate} at the said off-campus residence.`;
 
@@ -3919,7 +4106,7 @@ async function renderCertificateToCanvas(cert) {
   y += 22;
 
   // 6. Clinical Examination Findings Box
-  const diagnosisLines = wrapCanvasText(ctx, cert.diagnosis || 'Acute Upper Respiratory Tract Infection (URTI)', contentW - 260);
+  const diagnosisLines = wrapCanvasText(ctx, cert.diagnosis || 'N/A', contentW - 260);
   const vitalsLines = wrapCanvasText(ctx, cert.vitalSignsSummary || 'Vitals recorded in clinical chart', contentW - 260);
   const rxLines = wrapCanvasText(ctx, cert.recommendations || 'Bed rest and prescribed hydration.', contentW - 260);
 
@@ -3980,7 +4167,7 @@ async function renderCertificateToCanvas(cert) {
   y += findingsBoxH + 30;
 
   // 7. Academic Absence Recommendation Box (Amber Callout)
-  const excuseText = `Patient is recommended to be excused from academic classes and laboratory sessions from ${cert.excusedDates || 'October 28, 2026 to October 30, 2026 (3 Days)'} due to communicable acute illness requiring rest and isolation.`;
+  const excuseText = `Patient is recommended to be excused from academic classes and laboratory sessions from ${cert.excusedDates || 'As prescribed by Campus Physician'}.`;
   ctx.font = '20px "Segoe UI", Arial, sans-serif';
   const excuseLines = wrapCanvasText(ctx, excuseText, contentW - 56);
   const excuseBoxH = 68 + excuseLines.length * 30;
@@ -4064,7 +4251,7 @@ async function renderCertificateToCanvas(cert) {
   ctx.fillText('USTP Villanueva', stampX, stampY);
   stampY += 26;
 
-  const shortHash = (cert.integrityHash || '8b7f29c4e019b8417f7634f19b2a7590').substring(0, 18) + '...';
+  const shortHash = cert.integrityHash ? `${cert.integrityHash.substring(0, 18)}...` : 'Verified';
   ctx.fillStyle = '#64748B';
   ctx.font = '16px "Courier New", Consolas, monospace';
   ctx.fillText(`Hash: ${shortHash}`, stampX, stampY);
@@ -4259,40 +4446,72 @@ async function downloadCertificatePdf(certIdOrCode) {
     }
     showToast('Generating complete PDF certificate...', 'info');
     const cert = await fetchCertificateRecord(certIdOrCode);
+    const rawCode = String((cert && (cert.verificationCode || cert.id)) || '').trim();
+    const rawStudentName = String((cert && cert.studentName) || '').trim();
+    if (!rawCode || !rawStudentName) {
+      showToast('Cannot generate PDF: certificate is missing student name or verification code.', 'error');
+      return;
+    }
+
     populateCertificateDOM(cert);
 
-    const code = (cert.verificationCode || cert.id || 'USTP-CERT').replace(/[^a-zA-Z0-9_-]/g, '-');
-    const studentSlug = (cert.studentName || 'Student').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const code = rawCode.replace(/[^a-zA-Z0-9_-]/g, '-');
+    const studentSlug = rawStudentName.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'Certificate';
     const fileName = `USTP-Medical-Certificate-${code}-${studentSlug}.pdf`;
 
     const sourceEl = document.getElementById('certPaper') || document.getElementById('certPrintableArea');
 
     if (window.html2pdf && sourceEl) {
-      // Clone into a visible off-screen A4-width host so html2canvas renders accurately
-      // even when #certificateModal is display:none (e.g., Request History / list downloads).
       offscreenHost = document.createElement('div');
       offscreenHost.setAttribute('aria-hidden', 'true');
       offscreenHost.style.position = 'fixed';
-      offscreenHost.style.left = '-10000px';
+      offscreenHost.style.left = '0';
       offscreenHost.style.top = '0';
-      offscreenHost.style.width = '794px';
+      offscreenHost.style.width = '750px';
       offscreenHost.style.background = '#ffffff';
       offscreenHost.style.zIndex = '-1';
       offscreenHost.style.pointerEvents = 'none';
 
       const clone = sourceEl.cloneNode(true);
       clone.removeAttribute('id');
-      clone.style.width = '794px';
-      clone.style.maxWidth = '794px';
-      clone.style.margin = '0';
-      clone.style.boxShadow = 'none';
-      clone.classList.remove('hidden');
+      clone.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+      clone.querySelectorAll('.no-print, button').forEach(el => el.remove());
 
-      offscreenHost.appendChild(clone);
+      clone.classList.remove('hidden', 'rounded-b-2xl', 'shadow-2xl', 'border-4', 'border-double', 'overflow-hidden');
+      clone.style.width = '750px';
+      clone.style.maxWidth = '750px';
+      clone.style.margin = '0';
+      clone.style.border = 'none';
+      clone.style.borderRadius = '0';
+      clone.style.boxShadow = 'none';
+      clone.style.maxHeight = 'none';
+      clone.style.overflow = 'visible';
+
+      const scaleWrapper = document.createElement('div');
+      scaleWrapper.style.width = '750px';
+      scaleWrapper.style.background = '#ffffff';
+      scaleWrapper.style.margin = '0';
+      scaleWrapper.style.padding = '0';
+      scaleWrapper.appendChild(clone);
+
+      offscreenHost.appendChild(scaleWrapper);
       document.body.appendChild(offscreenHost);
 
       await waitForImagesInElement(clone);
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+      // Fit cleanly onto a single A4 portrait page (198mm x 285mm printable area => ~1045px at 750px width)
+      const measuredHeight = clone.scrollHeight || clone.getBoundingClientRect().height || 0;
+      const maxSinglePagePx = 1045;
+      if (measuredHeight > maxSinglePagePx) {
+        const fitScale = Math.max(0.5, maxSinglePagePx / measuredHeight);
+        const scaledH = Math.floor(measuredHeight * fitScale);
+        scaleWrapper.style.width = '750px';
+        scaleWrapper.style.height = `${scaledH}px`;
+        scaleWrapper.style.overflow = 'hidden';
+        clone.style.transformOrigin = 'top center';
+        clone.style.transform = `scale(${fitScale})`;
+      }
 
       await window.html2pdf().set({
         margin: 6,
@@ -4302,13 +4521,14 @@ async function downloadCertificatePdf(certIdOrCode) {
           scale: 2,
           useCORS: true,
           backgroundColor: '#ffffff',
-          width: 794,
-          windowWidth: 794,
+          x: 0,
+          y: 0,
           scrollX: 0,
-          scrollY: 0
+          scrollY: 0,
+          windowWidth: 750
         },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-      }).from(clone).save();
+      }).from(scaleWrapper).save();
 
       showToast(`Downloaded ${fileName}`, 'success');
       return;
@@ -4340,9 +4560,9 @@ async function downloadCertificatePdf(certIdOrCode) {
 }
 
 async function downloadCurrentCertificatePdf() {
-  const code = (_activeCertificateRecord && (_activeCertificateRecord.verificationCode || _activeCertificateRecord.id))
-    || (document.getElementById('certDocCode') && document.getElementById('certDocCode').textContent && document.getElementById('certDocCode').textContent.trim())
-    || '';
+  const code = _activeCertificateRecord && (_activeCertificateRecord.verificationCode || _activeCertificateRecord.id)
+    ? String(_activeCertificateRecord.verificationCode || _activeCertificateRecord.id).trim()
+    : '';
   if (!code) {
     showToast('No certificate loaded to download.', 'error');
     return;
@@ -4365,6 +4585,7 @@ function switchAdminSection(sectionName) {
   const sections = {
     overview: 'adminSectionOverview',
     users: 'adminSectionUsers',
+    verifications: 'adminSectionVerifications',
     logs: 'adminSectionLogs',
     reports: 'adminSectionReports',
     security: 'adminSectionSecurity',
@@ -4389,6 +4610,7 @@ function switchAdminSection(sectionName) {
     renderAdminResetTickets();
     renderAdminUsersTable();
   }
+  else if (sectionName === 'verifications') loadAdminVerifications();
   else if (sectionName === 'logs') renderAdminAuditLogsTable();
   else if (sectionName === 'reports') generateAdminReport(false);
   else if (sectionName === 'security') renderAdminSecuritySection();
@@ -4402,13 +4624,214 @@ function switchAdminSection(sectionName) {
   if (window.lucide) window.lucide.createIcons();
 }
 
+async function loadAdminVerifications() {
+  if (!state.currentUser || state.currentUser.role !== 'admin') return;
+  try {
+    const res = await fetch(`${API_BASE}/admin/verifications`, {
+      headers: { 'Authorization': `Bearer ${state.token}` }
+    });
+    if (res.ok) {
+      state.adminVerifications = await res.json();
+      updateAdminSidebarBadges();
+    }
+  } catch (err) {
+    console.error('Failed to load COR verifications:', err);
+  }
+  renderAdminVerificationsSection();
+}
+
+function renderAdminVerificationsSection() {
+  const listEl = document.getElementById('adminVerificationsList');
+  if (!listEl) return;
+  const rows = Array.isArray(state.adminVerifications) ? state.adminVerifications : [];
+  if (rows.length === 0) {
+    listEl.innerHTML = `<div class="p-6 text-center rounded-xl bg-slate-50 border border-slate-200 text-slate-500">No pending student COR submissions awaiting review.</div>`;
+    return;
+  }
+  listEl.innerHTML = rows.map(v => {
+    const uploadedStr = v.corUploadedAt ? new Date(v.corUploadedAt).toLocaleString() : 'N/A';
+    return `
+      <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="space-y-1 min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-extrabold text-slate-900 text-sm">${escHtml(v.name || 'Student')}</span>
+            <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">${escHtml(v.verificationStatus || 'pending')}</span>
+            <span class="font-mono text-[11px] text-slate-500">ID: ${escHtml(v.studentId || 'N/A')}</span>
+          </div>
+          <div class="text-xs text-slate-600">${escHtml(v.courseAndYear || 'N/A')} • ${escHtml(v.boardingHouse || 'N/A')}</div>
+          <div class="text-[11px] text-slate-500">Submitted: <span class="font-mono">${escHtml(uploadedStr)}</span> • Format: <span class="font-mono uppercase">${escHtml((v.corFileType || '').replace('application/', '').replace('image/', ''))}</span></div>
+        </div>
+        <button type="button" data-fn="openAdminCorReviewModal" data-a1="${escHtml(v.userId)}"
+          class="px-4 py-2 rounded-xl bg-ustp-navy hover:bg-ustp-navyLight text-white font-bold text-xs shadow-sm transition flex items-center gap-1.5 flex-shrink-0 self-start sm:self-center">
+          <i data-lucide="eye" class="w-4 h-4 text-ustp-goldLight"></i>
+          <span>Review COR</span>
+        </button>
+      </div>
+    `;
+  }).join('');
+  if (window.lucide) window.lucide.createIcons();
+}
+
+async function openAdminCorReviewModal(userId) {
+  const modal = document.getElementById('adminCorReviewModal');
+  const infoEl = document.getElementById('adminCorStudentInfo');
+  const previewEl = document.getElementById('adminCorPreviewContainer');
+  const reasonEl = document.getElementById('adminCorRejectReason');
+  const errEl = document.getElementById('adminCorActionError');
+  if (!modal || !infoEl || !previewEl) return;
+
+  if (state._corPreviewObjectUrl) {
+    URL.revokeObjectURL(state._corPreviewObjectUrl);
+    state._corPreviewObjectUrl = null;
+  }
+
+  const entry = (state.adminVerifications || []).find(v => v.userId === userId) || { userId };
+  state.activeCorReview = entry;
+  if (reasonEl) reasonEl.value = '';
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  infoEl.innerHTML = `
+    <div><span class="text-slate-500">Student Name:</span> <strong class="text-slate-900">${escHtml(entry.name || 'N/A')}</strong></div>
+    <div><span class="text-slate-500">Student ID:</span> <strong class="font-mono text-slate-900">${escHtml(entry.studentId || 'N/A')}</strong></div>
+    <div><span class="text-slate-500">Course &amp; Year:</span> <strong class="text-slate-900">${escHtml(entry.courseAndYear || 'N/A')}</strong></div>
+    <div><span class="text-slate-500">Boarding House:</span> <strong class="text-slate-900">${escHtml(entry.boardingHouse || 'N/A')}</strong></div>
+  `;
+  previewEl.innerHTML = `<span class="text-xs text-slate-500">Decrypting COR document...</span>`;
+  modal.classList.remove('hidden');
+
+  try {
+    const res = await fetch(`${API_BASE}/admin/verifications/${encodeURIComponent(userId)}/cor`, {
+      headers: { 'Authorization': `Bearer ${state.token}` }
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      previewEl.innerHTML = `<div class="text-xs text-rose-700 font-semibold">${escHtml(data.error || 'Could not load COR file.')}</div>`;
+      return;
+    }
+
+    previewEl.innerHTML = '';
+    if (data.mimeType && data.mimeType.startsWith('image/') && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(data.dataUrl || '')) {
+      const img = document.createElement('img');
+      img.src = data.dataUrl;
+      img.alt = 'Student Certificate of Registration';
+      img.className = 'max-w-full max-h-[380px] object-contain rounded-lg shadow-sm bg-white';
+      previewEl.appendChild(img);
+    } else if (data.mimeType === 'application/pdf' && data.base64) {
+      const bin = atob(data.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const blobUrl = URL.createObjectURL(blob);
+      state._corPreviewObjectUrl = blobUrl;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'text-center space-y-3 p-4';
+      const label = document.createElement('p');
+      label.className = 'text-xs font-bold text-slate-700';
+      label.textContent = 'PDF Certificate of Registration Decrypted';
+      const btnRow = document.createElement('div');
+      btnRow.className = 'flex flex-wrap items-center justify-center gap-2';
+
+      const openLink = document.createElement('a');
+      openLink.href = blobUrl;
+      openLink.target = '_blank';
+      openLink.rel = 'noopener noreferrer';
+      openLink.className = 'px-4 py-2 rounded-xl bg-ustp-navy hover:bg-ustp-navyLight text-white font-bold text-xs';
+      openLink.textContent = 'Open PDF in New Tab';
+
+      const dlLink = document.createElement('a');
+      dlLink.href = blobUrl;
+      dlLink.download = `COR-${String(entry.studentId || entry.userId).replace(/[^A-Za-z0-9_-]/g, '-')}.pdf`;
+      dlLink.className = 'px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs';
+      dlLink.textContent = 'Download PDF';
+
+      btnRow.appendChild(openLink);
+      btnRow.appendChild(dlLink);
+      wrap.appendChild(label);
+      wrap.appendChild(btnRow);
+      previewEl.appendChild(wrap);
+    } else {
+      previewEl.innerHTML = `<div class="text-xs text-rose-700 font-semibold">Unsupported COR preview format.</div>`;
+    }
+  } catch (err) {
+    console.error('Failed to open COR preview:', err);
+    previewEl.innerHTML = `<div class="text-xs text-rose-700 font-semibold">Error loading COR document.</div>`;
+  }
+}
+
+function closeAdminCorReviewModal() {
+  const modal = document.getElementById('adminCorReviewModal');
+  if (modal) modal.classList.add('hidden');
+  if (state._corPreviewObjectUrl) {
+    URL.revokeObjectURL(state._corPreviewObjectUrl);
+    state._corPreviewObjectUrl = null;
+  }
+  state.activeCorReview = null;
+}
+
+async function submitCorDecision(decision) {
+  const entry = state.activeCorReview;
+  if (!entry || !entry.userId) return;
+  const reasonEl = document.getElementById('adminCorRejectReason');
+  const errEl = document.getElementById('adminCorActionError');
+  const reason = reasonEl ? reasonEl.value.trim() : '';
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  if (decision === 'reject' && !reason) {
+    if (errEl) {
+      errEl.textContent = 'Please provide a rejection reason before rejecting.';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  setButtonLoading('btnApproveCorSubmission', decision === 'approve');
+  setButtonLoading('btnRejectCorSubmission', decision === 'reject');
+  try {
+    const res = await fetch(`${API_BASE}/admin/verifications/${encodeURIComponent(entry.userId)}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${state.token}` },
+      body: JSON.stringify({ decision, reason })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (errEl) {
+        errEl.textContent = data.error || 'Failed to save verification decision.';
+        errEl.classList.remove('hidden');
+      }
+      return;
+    }
+
+    closeAdminCorReviewModal();
+    showToast(data.message || (decision === 'approve' ? 'Student approved.' : 'Submission rejected.'), 'success');
+    await refreshData(true);
+  } catch (err) {
+    console.error('COR decision error:', err);
+    if (errEl) {
+      errEl.textContent = 'Server error while saving verification decision.';
+      errEl.classList.remove('hidden');
+    }
+  } finally {
+    setButtonLoading('btnApproveCorSubmission', false);
+    setButtonLoading('btnRejectCorSubmission', false);
+  }
+}
+
 function updateAdminSidebarBadges() {
   const uCount = document.getElementById('adminNavUsersCount');
+  const vCount = document.getElementById('adminNavVerificationsCount');
   const lCount = document.getElementById('adminNavLogsCount');
   const sBadge = document.getElementById('adminNavSecurityBadge');
   const aCount = document.getElementById('adminNavAnnCount');
 
   if (uCount) uCount.textContent = (state.adminUsers || []).length || (state.stats && state.stats.totalUsers) || 0;
+  if (vCount) vCount.textContent = (state.adminVerifications || []).length || 0;
   if (lCount) lCount.textContent = (state.auditLogs || []).length || 0;
   if (sBadge) {
     const unresolved = state.securityData && state.securityData.summary
@@ -6795,6 +7218,16 @@ function downloadCsvFile(filename, rows) {
 function openRequestModal() {
   const user = state.currentUser;
   if (!user) return;
+  if (user.role === 'requester' && getEffectiveStudentVerificationStatus(user) !== 'verified') {
+    const vStatus = getEffectiveStudentVerificationStatus(user);
+    showToast(
+      vStatus === 'pending'
+        ? 'Your COR is under review. You can request a checkup once approved.'
+        : 'Please verify your account by uploading your COR before requesting a checkup.',
+      'warning'
+    );
+    return;
+  }
 
   const shareLoc = !user.settings || user.settings.shareLocationWithResponder !== false;
   document.getElementById('reqBoardingHouse').value = shareLoc ? (user.boardingHouse || '') : '';
@@ -7057,6 +7490,7 @@ function initCspEventDelegation() {
     "navigate('dashboard'); switchPersonnelTab('settings'); closeLeftSidebar();": () => { navigate('dashboard'); switchPersonnelTab('settings'); closeLeftSidebar(); },
     "navigate('dashboard'); switchAdminSection('overview'); closeLeftSidebar();": () => { navigate('dashboard'); switchAdminSection('overview'); closeLeftSidebar(); },
     "navigate('dashboard'); switchAdminSection('users'); closeLeftSidebar();": () => { navigate('dashboard'); switchAdminSection('users'); closeLeftSidebar(); },
+    "navigate('dashboard'); switchAdminSection('verifications'); closeLeftSidebar();": () => { navigate('dashboard'); switchAdminSection('verifications'); closeLeftSidebar(); },
     "navigate('dashboard'); switchAdminSection('logs'); closeLeftSidebar();": () => { navigate('dashboard'); switchAdminSection('logs'); closeLeftSidebar(); },
     "navigate('dashboard'); switchAdminSection('reports'); closeLeftSidebar();": () => { navigate('dashboard'); switchAdminSection('reports'); closeLeftSidebar(); },
     "navigate('dashboard'); switchAdminSection('security'); closeLeftSidebar();": () => { navigate('dashboard'); switchAdminSection('security'); closeLeftSidebar(); },
@@ -7145,7 +7579,11 @@ function initCspEventDelegation() {
     'openForgotPasswordModal()': () => openForgotPasswordModal(),
     'closeForgotPasswordModal()': () => closeForgotPasswordModal(),
     'closeAdminTempPasswordModal()': () => closeAdminTempPasswordModal(),
-    'copyAdminTempPassword()': () => copyAdminTempPassword()
+    'copyAdminTempPassword()': () => copyAdminTempPassword(),
+    'loadAdminVerifications()': () => loadAdminVerifications(),
+    'closeAdminCorReviewModal()': () => closeAdminCorReviewModal(),
+    "submitCorDecision('approve')": () => submitCorDecision('approve'),
+    "submitCorDecision('reject')": () => submitCorDecision('reject')
   };
 
   const CSP_CHANGE_MAP = {
@@ -7190,7 +7628,8 @@ function initCspEventDelegation() {
     'submitAdminPasswordReset(event)': (e) => submitAdminPasswordReset(e),
     'submitAdminRecordForm(event)': (e) => submitAdminRecordForm(e),
     'submitForcePasswordChange(event)': (e) => submitForcePasswordChange(e),
-    'submitForgotPasswordEmail(event)': (e) => submitForgotPasswordEmail(e)
+    'submitForgotPasswordEmail(event)': (e) => submitForgotPasswordEmail(e),
+    'submitCorUpload(event)': (e) => submitCorUpload(e)
   };
 
   const DYNAMIC_FN_MAP = {
@@ -7217,6 +7656,7 @@ function initCspEventDelegation() {
     openAdminUserModal: (a1) => openAdminUserModal(a1),
     openAdminResetPasswordModal: (a1) => openAdminResetPasswordModal(a1),
     approveClinicResetTicket: (a1) => approveClinicResetTicket(a1),
+    openAdminCorReviewModal: (a1) => openAdminCorReviewModal(a1),
     confirmDeleteUser: (a1) => confirmDeleteUser(a1),
     changeUsersPage: (a1) => changeUsersPage(Number(a1)),
     changeAuditPage: (a1) => changeAuditPage(Number(a1)),

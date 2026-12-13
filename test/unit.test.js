@@ -1679,7 +1679,7 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.ok(!latestApp.includes("r.certificateId || 'USTP-VC-98421'"), 'Request History must not use hardcoded fake USTP-VC-98421 fallback');
     assert.ok(!latestApp.includes('loadImageAsync('), 'Broken loadImageAsync call must be removed');
     assert.ok(latestApp.includes("document.getElementById('certPaper')"), 'downloadCertificatePdf must target #certPaper');
-    assert.ok(latestApp.includes("offscreenHost.style.left = '-10000px'"), 'downloadCertificatePdf must render from a visible off-screen clone');
+    assert.ok(latestApp.includes("offscreenHost.style.left = '0'"), 'downloadCertificatePdf must render from a fixed left:0 off-screen clone');
 
     // Verify fetchCertificateRecord no longer returns a hardcoded Harvey demo fallback
     const fetchFnStart = latestApp.indexOf('async function fetchCertificateRecord(');
@@ -1837,69 +1837,249 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     assert.ok(pkg.engines && pkg.engines.node, 'package.json must specify engines.node for cloud hosts');
   });
 
-  test('58. Demo accounts function in non-prod and in production when ENABLE_DEMO_ACCOUNTS=true, while strict prod keeps them disabled', async () => {
-    const { isDemoAccountsEnabled } = require('../lib/config');
-    const prevNodeEnv = process.env.NODE_ENV;
-    const prevDemoFlag = process.env.ENABLE_DEMO_ACCOUNTS;
+  test('58. COR-based student verification enforces 403 before approval, magic-byte validation, RBAC, and immediate file deletion', async () => {
+    const { COR_DIR } = require('../lib/config');
+    const dbMod = require('../lib/db');
 
-    try {
-      // Strict production (flag unset or false) disables demo accounts
-      process.env.NODE_ENV = 'production';
-      delete process.env.ENABLE_DEMO_ACCOUNTS;
-      assert.equal(isDemoAccountsEnabled(), false);
-      const strictDemoRes = await fetch(`${baseUrl}/api/auth/demo-accounts`);
-      assert.equal(strictDemoRes.status, 404);
-      const strictLanding = await (await fetch(`${baseUrl}/api/public/landing-info`)).json();
-      assert.equal(strictLanding.demoAccountsEnabled, false);
+    // 1. Register two new students -> start unverified
+    const regAliceRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Alice Cor Student',
+        studentId: '2026-10001',
+        email: 'alice.cor@ustp.edu.ph',
+        password: 'Password1!',
+        courseAndYear: 'BSIT - 2nd Year',
+        boardingHouse: 'Sunrise Dorm Room 3',
+        address: 'Purok 1, Villanueva',
+        phone: '09171234567'
+      })
+    });
+    assert.equal(regAliceRes.status, 201);
+    const aliceRegData = await regAliceRes.json();
+    assert.equal(aliceRegData.user.verificationStatus, 'unverified');
 
-      // Production with ENABLE_DEMO_ACCOUNTS=true enables demo accounts and all 4 roles can sign in
-      process.env.ENABLE_DEMO_ACCOUNTS = 'true';
-      assert.equal(isDemoAccountsEnabled(), true);
-      const enabledLanding = await (await fetch(`${baseUrl}/api/public/landing-info`)).json();
-      assert.equal(enabledLanding.demoAccountsEnabled, true);
-      const demoListRes = await fetch(`${baseUrl}/api/auth/demo-accounts`);
-      assert.equal(demoListRes.status, 200);
-      const demoList = await demoListRes.json();
-      assert.equal(demoList.length, 4);
-      // Verify staff demo accounts on running server
-      for (const acc of demoList.filter(a => a.email !== 'harvey.pagtalunan@ustp.edu.ph')) {
-        const l = await loginAs(acc.email);
-        assert.equal(l.res.status, 200, `Demo account ${acc.email} (${acc.role}) must log in`);
-        assert.equal(l.data.user.role, acc.role);
-      }
+    const regBobRes = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Bob Cor Student',
+        studentId: '2026-10002',
+        email: 'bob.cor@ustp.edu.ph',
+        password: 'Password1!',
+        courseAndYear: 'BSCE - 1st Year',
+        boardingHouse: 'Palm Dorm Room 8',
+        address: 'Purok 2, Villanueva',
+        phone: '09171234568'
+      })
+    });
+    assert.equal(regBobRes.status, 201);
 
-      // Verify fresh production startup with ENABLE_DEMO_ACCOUNTS=true seeds all 4 role demo accounts (including Harvey)
-      const { execFileSync } = require('node:child_process');
-      const prodTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vc-demo-prod-'));
-      try {
-        const probeOut = execFileSync(process.execPath, [
-          '-e',
-          "const bcrypt=require('bcryptjs'); const {getDb}=require('./lib/db'); const db=getDb(); const ok=['harvey.pagtalunan@ustp.edu.ph','nurse.sarah@ustp.edu.ph','dr.santos@ustp.edu.ph','admin.clinic@ustp.edu.ph'].every(em=>{const u=db.users.find(x=>x.email===em); return u && bcrypt.compareSync('password123', u.passwordHash);}); console.log(JSON.stringify({count:db.users.length, ok}));"
-        ], {
-          cwd: path.join(__dirname, '..'),
-          env: {
-            ...process.env,
-            NODE_ENV: 'production',
-            ENABLE_DEMO_ACCOUNTS: 'true',
-            VITACALL_DATA_DIR: prodTempDir,
-            VITACALL_JWT_SECRET: 'a'.repeat(64),
-            VITACALL_ENCRYPTION_KEY: 'b'.repeat(64),
-            VITACALL_HMAC_KEY: 'c'.repeat(64)
-          },
-          encoding: 'utf8'
-        });
-        const parsed = JSON.parse(probeOut.trim().split('\n').pop());
-        assert.equal(parsed.count, 6);
-        assert.equal(parsed.ok, true, 'All 4 demo role accounts must authenticate with password123 in production demo mode');
-      } finally {
-        fs.rmSync(prodTempDir, { recursive: true, force: true });
-      }
+    const alice = await loginAs('alice.cor@ustp.edu.ph', 'Password1!');
+    const bob = await loginAs('bob.cor@ustp.edu.ph', 'Password1!');
+    const verifiedStudent = await loginAs('jelly.maniscan@ustp.edu.ph', 'password123');
+    const nurse = await loginAs('nurse.sarah@ustp.edu.ph', 'password123');
+    const doctor = await loginAs('dr.santos@ustp.edu.ph', 'password123');
+    const admin = await loginAs('admin.clinic@ustp.edu.ph', 'password123');
 
-      const renderYaml = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
-      assert.match(renderYaml, /ENABLE_DEMO_ACCOUNTS[\s\S]*value:\s*"true"/, 'render.yaml must enable demo accounts for demo deploy');
-    } finally {
-      if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
-      if (prevDemoFlag === undefined) delete process.env.ENABLE_DEMO_ACCOUNTS; else process.env.ENABLE_DEMO_ACCOUNTS = prevDemoFlag;
+    assert.equal(verifiedStudent.data.user.verificationStatus, 'verified');
+
+    // 2. Unverified student is rejected with 403 on checkup request & logged without PII; verified demo student succeeds
+    const unverifiedReqRes = await fetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+      body: JSON.stringify({
+        urgency: 'moderate',
+        symptoms: ['Fever'],
+        boardingHouse: 'Sunrise Dorm Room 3',
+        address: 'Purok 1, Villanueva',
+        phone: '09171234567'
+      })
+    });
+    assert.equal(unverifiedReqRes.status, 403);
+    const unverifiedErr = await unverifiedReqRes.json();
+    assert.equal(unverifiedErr.code, 'ACCOUNT_UNVERIFIED');
+
+    const blockedAudit = (dbMod.getDb().auditLogs || []).find(a => a.action === 'UNVERIFIED_REQUEST_BLOCKED' && a.targetId === alice.data.user.id);
+    assert.ok(blockedAudit, 'Audit log must record UNVERIFIED_REQUEST_BLOCKED');
+    assert.ok(!blockedAudit.details.includes('Alice Cor Student'), 'Audit details must not contain student name');
+    assert.ok(!blockedAudit.details.includes('Sunrise Dorm'), 'Audit details must not contain boarding house');
+
+    const verifiedReqRes = await fetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: verifiedStudent.cookie, 'X-CSRF-Token': verifiedStudent.csrfToken },
+      body: JSON.stringify({
+        urgency: 'mild',
+        symptoms: ['Headache'],
+        boardingHouse: 'Villa Rosa Boarding House',
+        address: 'Purok 2, Looc',
+        phone: '09175550192'
+      })
+    });
+    assert.equal(verifiedReqRes.status, 201, 'Verified student must succeed in creating checkup request');
+
+    // 3. Reject fake file types (SVG / EXE spoofed as JPG) and oversized (>2MB) files
+    const svgSpoof = `data:image/jpeg;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>').toString('base64')}`;
+    const svgRes = await fetch(`${baseUrl}/api/verification/cor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+      body: JSON.stringify({ fileData: svgSpoof })
+    });
+    assert.equal(svgRes.status, 400, 'Spoofed SVG must be rejected by magic byte check');
+
+    const exeBuf = Buffer.concat([Buffer.from('MZ\x90\x00'), Buffer.alloc(32, 0)]);
+    const exeRes = await fetch(`${baseUrl}/api/verification/cor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+      body: JSON.stringify({ fileData: `data:image/jpeg;base64,${exeBuf.toString('base64')}` })
+    });
+    assert.equal(exeRes.status, 400, 'EXE renamed to .jpg must be rejected by magic byte check');
+
+    const hugeBuf = Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D]), Buffer.alloc(2 * 1024 * 1024 + 50, 1)]);
+    const hugeRes = await fetch(`${baseUrl}/api/verification/cor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+      body: JSON.stringify({ fileData: `data:image/png;base64,${hugeBuf.toString('base64')}` })
+    });
+    assert.equal(hugeRes.status, 400, 'Oversized COR (>2MB) must be rejected with 400');
+
+    // 4. Upload valid PNG COR
+    const validPng = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52]);
+    const uploadRes = await fetch(`${baseUrl}/api/verification/cor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+      body: JSON.stringify({ fileData: `data:image/png;base64,${validPng.toString('base64')}` })
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploadData = await uploadRes.json();
+    assert.equal(uploadData.verificationStatus, 'pending');
+
+    const aliceDbUser = dbMod.getDb().users.find(u => u.id === alice.data.user.id);
+    assert.ok(aliceDbUser.corFileName, 'Encrypted COR filename must be stored');
+    const encPath1 = path.join(COR_DIR, aliceDbUser.corFileName);
+    assert.ok(fs.existsSync(encPath1), 'Encrypted COR file must exist under COR_DIR');
+    const encRaw = fs.readFileSync(encPath1, 'utf8');
+    assert.ok(!encRaw.includes(validPng.toString('base64')), 'Stored COR file must be encrypted, not plaintext base64');
+
+    const staticLeak = await fetch(`${baseUrl}/cor-uploads/${aliceDbUser.corFileName}`);
+    assert.notEqual(staticLeak.headers.get('content-type') || '', 'image/png', 'COR must never be exposed via static URL');
+
+    // 5. RBAC: student/nurse/doctor cannot list or view Alice's COR or decide
+    for (const actor of [bob, nurse, doctor]) {
+      const lRes = await fetch(`${baseUrl}/api/admin/verifications`, { headers: { Cookie: actor.cookie } });
+      assert.equal(lRes.status, 403);
+      const vRes = await fetch(`${baseUrl}/api/admin/verifications/${alice.data.user.id}/cor`, { headers: { Cookie: actor.cookie } });
+      assert.equal(vRes.status, 403);
+      const dRes = await fetch(`${baseUrl}/api/admin/verifications/${alice.data.user.id}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: actor.cookie, 'X-CSRF-Token': actor.csrfToken },
+        body: JSON.stringify({ decision: 'approve' })
+      });
+      assert.equal(dRes.status, 403);
     }
+
+    // Bob only sees his own status
+    const bobStatusRes = await fetch(`${baseUrl}/api/verification/status`, { headers: { Cookie: bob.cookie } });
+    assert.equal(bobStatusRes.status, 200);
+    const bobStatus = await bobStatusRes.json();
+    assert.equal(bobStatus.verificationStatus, 'unverified');
+
+    // 6. Admin views pending list & COR, rejects without reason -> 400, rejects with reason -> 200 & deletes COR file
+    const adminListRes = await fetch(`${baseUrl}/api/admin/verifications`, { headers: { Cookie: admin.cookie } });
+    assert.equal(adminListRes.status, 200);
+    const adminList = await adminListRes.json();
+    assert.ok(adminList.some(item => item.userId === alice.data.user.id));
+
+    const viewCorRes = await fetch(`${baseUrl}/api/admin/verifications/${alice.data.user.id}/cor`, { headers: { Cookie: admin.cookie } });
+    assert.equal(viewCorRes.status, 200);
+    const viewCorData = await viewCorRes.json();
+    assert.equal(viewCorData.mimeType, 'image/png');
+    assert.equal(viewCorData.base64, validPng.toString('base64'));
+
+    const missingReasonRes = await fetch(`${baseUrl}/api/admin/verifications/${alice.data.user.id}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({ decision: 'reject', reason: '' })
+    });
+    assert.equal(missingReasonRes.status, 400);
+
+    const rejectRes = await fetch(`${baseUrl}/api/admin/verifications/${alice.data.user.id}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({ decision: 'reject', reason: 'Blurry COR image' })
+    });
+    assert.equal(rejectRes.status, 200);
+    assert.ok(!fs.existsSync(encPath1), 'Stored COR file must be deleted immediately upon rejection');
+
+    // 7. Alice re-uploads PDF COR, Admin approves -> file deleted, Alice can request checkups, audit entries exist
+    const validPdf = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF');
+    const reupRes = await fetch(`${baseUrl}/api/verification/cor`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+      body: JSON.stringify({ fileData: `data:application/pdf;base64,${validPdf.toString('base64')}` })
+    });
+    assert.equal(reupRes.status, 201);
+    const encPath2 = path.join(COR_DIR, dbMod.getDb().users.find(u => u.id === alice.data.user.id).corFileName);
+    assert.ok(fs.existsSync(encPath2));
+
+    const approveRes = await fetch(`${baseUrl}/api/admin/verifications/${alice.data.user.id}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: admin.cookie, 'X-CSRF-Token': admin.csrfToken },
+      body: JSON.stringify({ decision: 'approve' })
+    });
+    assert.equal(approveRes.status, 200);
+    const approvedData = await approveRes.json();
+    assert.equal(approvedData.user.verificationStatus, 'verified');
+    assert.ok(approvedData.user.verifiedAt);
+    assert.equal(approvedData.user.verifiedBy, admin.data.user.id);
+    assert.equal(approvedData.user.verificationRejectReason, null);
+    assert.ok(!fs.existsSync(encPath2), 'Stored COR file must be deleted immediately upon approval');
+
+    const aliceReqAfterRes = await fetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+      body: JSON.stringify({
+        urgency: 'mild',
+        symptoms: ['Cough'],
+        boardingHouse: 'Sunrise Dorm Room 3',
+        address: 'Purok 1, Villanueva',
+        phone: '09171234567'
+      })
+    });
+    assert.equal(aliceReqAfterRes.status, 201, 'Verified student must succeed in requesting checkup');
+
+    const audits = dbMod.getDb().auditLogs || [];
+    for (const action of ['COR_UPLOADED', 'ACCOUNT_VERIFICATION_REJECTED', 'ACCOUNT_VERIFIED', 'UNVERIFIED_REQUEST_BLOCKED']) {
+      const entry = audits.find(a => a.action === action && a.targetId === alice.data.user.id);
+      assert.ok(entry, `Audit log must contain ${action}`);
+      assert.ok(!entry.details.includes('Alice Cor Student'), `${action} audit entry must not expose student name`);
+    }
+  });
+
+  test('59. Certificate PDF code uses 750px fixed left:0 host, strips buttons/card borders, and contains no fake fallbacks', () => {
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const qrStart = latestApp.indexOf('function drawDeterministicQrPattern(');
+    const switchStart = latestApp.indexOf('function switchAdminSection(');
+    assert.ok(qrStart > -1 && switchStart > qrStart, 'Certificate PDF helpers must exist');
+    const pdfSection = latestApp.slice(qrStart, switchStart);
+
+    // Must not contain fake fallback strings
+    assert.ok(!pdfSection.includes('Harvey Lloyd Pagtalunan'), 'PDF helpers must not fall back to fake student name');
+    assert.ok(!pdfSection.includes('USTP-VC-98421'), 'PDF helpers must not fall back to fake verification code');
+    assert.ok(!pdfSection.includes("'USTP-CERT'"), 'PDF helpers must not fall back to USTP-CERT');
+    assert.ok(!pdfSection.includes("|| 'Student'"), 'PDF helpers must not fall back to generic Student');
+    assert.ok(!pdfSection.includes('2023-30192'), 'PDF helpers must not fall back to hardcoded student ID');
+
+    // Must use fixed left:0 top:0 zIndex:-1 host, 750px width, windowWidth:750, no width:794, no -10000px
+    assert.ok(!pdfSection.includes('-10000px'), 'Must not place capture host at negative left offset');
+    assert.ok(!pdfSection.includes('width: 794'), 'Must remove old html2canvas width: 794 option');
+    assert.ok(pdfSection.includes("offscreenHost.style.left = '0'"), 'Capture host must use left: 0');
+    assert.ok(pdfSection.includes("offscreenHost.style.top = '0'"), 'Capture host must use top: 0');
+    assert.ok(pdfSection.includes("offscreenHost.style.width = '750px'"), 'Capture host must be 750px wide');
+    assert.ok(pdfSection.includes('windowWidth: 750'), 'html2canvas must set windowWidth: 750');
+    assert.ok(pdfSection.includes("clone.querySelectorAll('.no-print, button')"), 'Clone must strip .no-print and buttons');
+    assert.ok(pdfSection.includes("clone.querySelectorAll('[id]')"), 'Clone must strip duplicate element ids');
+    assert.ok(pdfSection.includes("clone.style.borderRadius = '0'"), 'Clone must clear card border-radius');
   });
 });

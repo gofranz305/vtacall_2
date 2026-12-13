@@ -79,6 +79,9 @@ app.use(cors((req, callback) => {
   return callback(new Error('CORS origin not allowed'));
 }));
 
+// Allow up to 4mb JSON exclusively for base64-encoded 2MB COR upload; keep 2mb everywhere else
+app.use('/api/verification/cor', express.json({ limit: '4mb' }));
+
 // Reduced body size limit (2 MB)
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true, limit: '2mb' }));

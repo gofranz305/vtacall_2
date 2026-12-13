@@ -312,6 +312,16 @@
               <span id="adminNavUsersCount"
                 class="ml-2 text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded-full font-mono">0</span>
             </button>
+            <button data-csp-click="navigate('dashboard'); switchAdminSection('verifications'); closeLeftSidebar();"
+              data-admin-nav="verifications"
+              class="admin-nav-item flex items-center justify-between px-3.5 py-2.5 rounded-xl text-slate-700 hover:bg-slate-100 transition">
+              <span class="flex items-center gap-2.5">
+                <i data-lucide="file-check-2" class="w-4 h-4 text-slate-500 flex-shrink-0"></i>
+                <span>Student Verification</span>
+              </span>
+              <span id="adminNavVerificationsCount"
+                class="ml-2 text-[10px] bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-mono">0</span>
+            </button>
             <button data-csp-click="navigate('dashboard'); switchAdminSection('logs'); closeLeftSidebar();"
               data-admin-nav="logs"
               class="admin-nav-item flex items-center justify-between px-3.5 py-2.5 rounded-xl text-slate-700 hover:bg-slate-100 transition">
@@ -828,7 +838,7 @@
             </div>
 
             <!-- Quick-Fill Accounts for Demo / Defense Testing -->
-            <div id="quickTestAccountsBox" class="pt-4 border-t border-slate-100">
+            <div class="pt-4 border-t border-slate-100">
               <div class="text-[11px] font-bold text-slate-400 uppercase tracking-wider text-center mb-2">
                 Quick Test Accounts (Click to Pre-fill)
               </div>
@@ -1011,17 +1021,23 @@
 
             <!-- Quick Action Button -->
             <div class="flex-shrink-0 pt-2 md:pt-0">
-              <button data-csp-click="openRequestModal()"
+              <button id="studentHeroReqBtn" data-csp-click="openRequestModal()"
                 class="w-full sm:w-auto bg-gradient-to-r from-amber-500 to-ustp-gold hover:from-amber-600 hover:to-ustp-goldDark text-slate-950 font-bold px-6 py-3.5 rounded-xl shadow-lg hover:shadow-xl transition transform active:scale-95 flex items-center justify-center gap-2 text-sm sm:text-base">
                 <i data-lucide="plus-circle" class="w-5 h-5"></i>
                 <span>Request Checkup Now</span>
               </button>
+              <p id="studentHeroReqLockNote" class="hidden text-[11px] text-amber-200 mt-1.5 text-center md:text-right font-semibold">
+                Account verification required before requesting a checkup
+              </p>
             </div>
           </div>
         </div>
 
         <!-- STUDENT TAB 1: OVERVIEW & CHECKUPS -->
         <div id="studentTabOverview" class="space-y-6">
+          <!-- COR VERIFICATION BANNER (Shown dynamically if student is unverified/pending/rejected) -->
+          <div id="studentVerificationBanner" class="hidden"></div>
+
           <!-- ACTIVE CHECKUP REQUEST SECTION -->
           <div id="activeRequestContainer" class="space-y-4">
             <!-- Injected dynamically via JS: Stepper, Personnel Assignment, Status info -->
@@ -1946,6 +1962,27 @@
                 <div id="adminUsersPagination"
                   class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 text-xs text-slate-500">
                 </div>
+              </div>
+            </div>
+
+            <!-- ==================== ADMIN SECTION 2B: STUDENT COR VERIFICATION ==================== -->
+            <div id="adminSectionVerifications" class="admin-section-panel hidden space-y-5">
+              <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <h2 class="font-extrabold text-slate-900 text-lg flex items-center gap-2">
+                      <i data-lucide="file-check-2" class="w-5 h-5 text-amber-600"></i>
+                      <span>Student Verification (COR Submissions)</span>
+                    </h2>
+                    <p class="text-xs text-slate-500">Review uploaded Certificates of Registration against student account details before approving checkup privileges. Uploaded COR files are deleted immediately after approval or rejection.</p>
+                  </div>
+                  <button type="button" data-csp-click="loadAdminVerifications()"
+                    class="px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold text-xs flex items-center gap-1.5 transition self-start">
+                    <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                    <span>Refresh Queue</span>
+                  </button>
+                </div>
+                <div id="adminVerificationsList" class="space-y-3 text-xs"></div>
               </div>
             </div>
 
@@ -4246,6 +4283,57 @@
           class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition">
           Confirm
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 11: ADMIN COR VERIFICATION REVIEW ==================== -->
+  <div id="adminCorReviewModal" role="dialog" aria-modal="true"
+    class="hidden fixed inset-0 z-[255] flex items-center justify-center bg-slate-900/65 backdrop-blur-sm p-4 overflow-y-auto">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full p-5 sm:p-6 space-y-4 my-auto max-h-[92vh] overflow-y-auto">
+      <div class="flex items-start justify-between border-b border-slate-100 pb-3">
+        <div class="flex items-start space-x-3">
+          <div class="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center flex-shrink-0">
+            <i data-lucide="file-check-2" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h3 class="font-extrabold text-slate-900 text-base">Review Student COR Submission</h3>
+            <p class="text-xs text-slate-500 mt-0.5">Compare the Certificate of Registration against the student account details below.</p>
+          </div>
+        </div>
+        <button type="button" data-csp-click="closeAdminCorReviewModal()" class="text-slate-400 hover:text-slate-600 p-1">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div id="adminCorStudentInfo" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs"></div>
+
+      <div id="adminCorPreviewContainer" class="border border-slate-200 rounded-xl bg-slate-100 p-3 min-h-[180px] flex items-center justify-center overflow-auto max-h-[420px]">
+        <span class="text-xs text-slate-500">Loading COR document...</span>
+      </div>
+
+      <div class="space-y-2 border-t border-slate-100 pt-3 text-xs">
+        <label for="adminCorRejectReason" class="block font-bold text-slate-700">Rejection Reason <span class="font-normal text-slate-500">(required if rejecting)</span></label>
+        <input type="text" id="adminCorRejectReason" maxlength="300" placeholder="e.g. Blurry photo, mismatched student ID, or expired semester COR"
+          class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+        <div id="adminCorActionError" class="hidden bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-xl font-medium"></div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+        <button type="button" data-csp-click="closeAdminCorReviewModal()"
+          class="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold text-xs transition">Cancel</button>
+        <div class="flex items-center gap-2">
+          <button type="button" id="btnRejectCorSubmission" data-csp-click="submitCorDecision('reject')"
+            class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs transition flex items-center gap-1.5">
+            <i data-lucide="x-circle" class="w-4 h-4"></i>
+            <span>Reject</span>
+          </button>
+          <button type="button" id="btnApproveCorSubmission" data-csp-click="submitCorDecision('approve')"
+            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition flex items-center gap-1.5">
+            <i data-lucide="check-circle" class="w-4 h-4"></i>
+            <span>Approve Student</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>
