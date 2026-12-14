@@ -491,3 +491,56 @@ main .bg-white.rounded-2xl {
   outline: 2px solid #1E3A8A;
   outline-offset: -2px;
 }
+
+/* Reusable Password Show/Hide Toggle Wrapper */
+.vc-pwd-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.vc-pwd-wrap > input.vc-pwd-input {
+  padding-right: 3rem !important;
+}
+.vc-pwd-toggle {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  color: #64748b;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+.vc-pwd-toggle:hover {
+  color: #0f172a;
+}
+.vc-pwd-toggle:focus-visible {
+  outline: 2px solid #1E3A8A;
+  outline-offset: -2px;
+}
+
+@keyframes vcRowFlashAnim {
+  0% {
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.75);
+    background-color: #fffbeb;
+  }
+  50% {
+    box-shadow: 0 0 0 2px rgba(20, 184, 166, 0.45);
+    background-color: #f0fdfa;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(20, 184, 166, 0);
+  }
+}
+
+.vc-row-flash {
+  animation: vcRowFlashAnim 2.4s ease-out;
+}

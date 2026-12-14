@@ -44,6 +44,14 @@ let state = {
   _lastRequestsSig: '',
   _lastNotifSig: '',
   _lastAnnSig: '',
+  _lastNursesSig: '',
+  _lastClinSig: '',
+  _hasReqSnapshot: false,
+  _hasNurseSnapshot: false,
+  _reqStateMap: {},
+  _nurseStateMap: {},
+  _flashingRequestIds: {},
+  _flashingNurseIds: {},
   activeView: 'landing',
   studentSubTab: 'overview',
   personnelSubTab: 'queue',
@@ -298,6 +306,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           detailModal.classList.add('hidden');
         } else if (resetModal && !resetModal.classList.contains('hidden')) {
           resetModal.classList.add('hidden');
+          resetPasswordFields(resetModal, true);
         } else if (recordModal && !recordModal.classList.contains('hidden')) {
           recordModal.classList.add('hidden');
         }
@@ -311,18 +320,24 @@ document.addEventListener('DOMContentLoaded', async () => {
       }, { passive: true });
     });
 
-    // Live background sync (12s interval when tab is visible + immediate on focus/visibility restore)
+    // Live background sync (5s lightweight interval while Doctor/Nurse/active dashboard is open; paused when hidden)
     let _lastLivePollAt = 0;
     const runLivePollTick = async (force = false) => {
       if (!state.authReady || !state.currentUser || state.currentUser.mustChangePassword) return;
       checkSessionInactivityTimeout();
       if (!state.currentUser || document.hidden) return;
+      const role = state.currentUser.role;
+      const isFastRole = role === 'doctor' || role === 'personnel';
+      if (!force && !isFastRole && ((state._pollTickCount || 0) % 2 === 1)) {
+        state._pollTickCount = (state._pollTickCount || 0) + 1;
+        return;
+      }
       const nowMs = Date.now();
-      if (force && nowMs - _lastLivePollAt < 2000) return;
+      if (force && nowMs - _lastLivePollAt < 1500) return;
       _lastLivePollAt = nowMs;
       await pollLiveUpdates();
     };
-    setInterval(() => { runLivePollTick(false); }, 12000);
+    setInterval(() => { runLivePollTick(false); }, 5000);
     window.addEventListener('focus', () => { runLivePollTick(true); });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) runLivePollTick(true);
@@ -332,6 +347,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.error('Initialization error:', err);
   }
   initCspEventDelegation();
+  initChangePasswordAccordions();
+  initPasswordVisibilityToggles();
   fetch(`${API_BASE}/auth/csrf-token`).catch(() => {});
   fetch(`${API_BASE}/auth/demo-accounts`).then(res => {
     const box = document.getElementById('quickTestAccountsBox');
@@ -561,6 +578,7 @@ function clearSession(targetView = 'landing') {
 
   updateAuthUI(false);
   resetCheckupRequestForm();
+  resetPasswordFields(document, true);
   navigate(targetView);
 }
 
@@ -729,6 +747,256 @@ function prefillLogin(email, password = 'password123') {
 }
 
 // =========================================================================
+// REUSABLE PASSWORD SHOW/HIDE TOGGLE HELPER
+// =========================================================================
+
+function setPasswordToggleButtonState(btn, visible) {
+  if (!btn) return;
+  const isVisible = Boolean(visible);
+  btn.setAttribute('aria-pressed', isVisible ? 'true' : 'false');
+  btn.setAttribute('aria-label', isVisible ? 'Hide password' : 'Show password');
+  btn.setAttribute('title', isVisible ? 'Hide password' : 'Show password');
+  const eyeOpen = btn.querySelector('[data-eye-icon="open"]');
+  const eyeOff = btn.querySelector('[data-eye-icon="off"]');
+  if (eyeOpen) eyeOpen.classList.toggle('hidden', isVisible);
+  if (eyeOff) eyeOff.classList.toggle('hidden', !isVisible);
+}
+
+function wrapPasswordInputWithToggle(inputEl) {
+  if (!inputEl || inputEl.dataset.pwdWrapped === '1') return;
+  inputEl.dataset.pwdWrapped = '1';
+  inputEl.dataset.pwdInput = '1';
+  inputEl.classList.add('vc-pwd-input');
+
+  const parent = inputEl.parentElement;
+  let wrapper;
+  if (parent && parent.classList.contains('relative')) {
+    wrapper = parent;
+    wrapper.classList.add('vc-pwd-wrap');
+  } else {
+    wrapper = document.createElement('div');
+    wrapper.className = 'vc-pwd-wrap';
+    if (parent) {
+      parent.insertBefore(wrapper, inputEl);
+    }
+    wrapper.appendChild(inputEl);
+  }
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'vc-pwd-toggle';
+  toggleBtn.setAttribute('data-csp-click', 'togglePasswordVisibility(this)');
+  toggleBtn.setAttribute('aria-label', 'Show password');
+  toggleBtn.setAttribute('aria-pressed', 'false');
+  toggleBtn.setAttribute('title', 'Show password');
+  toggleBtn.innerHTML =
+    '<svg data-eye-icon="open" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>' +
+    '<svg data-eye-icon="off" xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 pointer-events-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+  wrapper.appendChild(toggleBtn);
+}
+
+function initPasswordVisibilityToggles(root = document) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  root.querySelectorAll('input[type="password"]').forEach(inp => wrapPasswordInputWithToggle(inp));
+}
+
+function togglePasswordVisibility(toggleBtn) {
+  if (!toggleBtn) return;
+  const wrapper = toggleBtn.closest('.vc-pwd-wrap');
+  const input = wrapper ? wrapper.querySelector('[data-pwd-input="1"], input[type="password"], input[type="text"]') : null;
+  if (!input) return;
+  const reveal = input.type === 'password';
+  input.type = reveal ? 'text' : 'password';
+  setPasswordToggleButtonState(toggleBtn, reveal);
+}
+
+function resetPasswordFields(root = document, clearValues = true) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  root.querySelectorAll('input[data-pwd-input="1"], input[type="password"]').forEach(inp => {
+    inp.type = 'password';
+    if (clearValues) inp.value = '';
+    const wrapper = inp.closest('.vc-pwd-wrap');
+    const toggleBtn = wrapper ? wrapper.querySelector('.vc-pwd-toggle') : null;
+    setPasswordToggleButtonState(toggleBtn, false);
+  });
+}
+
+function buildChangePasswordAccordionHtml(prefix) {
+  const safePrefix = String(prefix || 'acc').replace(/[^a-zA-Z0-9_-]/g, '');
+  const panelId = `accPanel_${safePrefix}ChangePassword`;
+  const btnId = `accBtn_${safePrefix}ChangePassword`;
+  const formId = `${safePrefix}ChangePwdForm`;
+  const submitBtnId = `${safePrefix}ChangePwdSubmitBtn`;
+  const curId = `${safePrefix}ChangePwdCurrent`;
+  const newId = `${safePrefix}ChangePwdNew`;
+  const confirmId = `${safePrefix}ChangePwdConfirm`;
+  const errId = `${safePrefix}ChangePwdError`;
+  return `
+    <div class="vc-acc-item bg-slate-50 rounded-2xl border border-slate-200 overflow-hidden mt-3">
+      <button type="button" id="${btnId}" class="vc-acc-trigger w-full flex items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-slate-100/80 transition" aria-expanded="false" aria-controls="${panelId}">
+        <span class="font-bold text-slate-900 text-sm flex items-center gap-2 min-w-0">
+          <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-rose-600 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span class="truncate">Change Password</span>
+        </span>
+        <svg xmlns="http://www.w3.org/2000/svg" class="vc-acc-chevron w-4 h-4 text-slate-500 flex-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      <div id="${panelId}" role="region" aria-labelledby="${btnId}" class="vc-acc-panel hidden px-4 pb-4 pt-2 border-t border-slate-200/70">
+        <form id="${formId}" data-change-pwd-form="1" data-prefix="${safePrefix}" data-csp-submit="submitChangePassword(event)" class="space-y-3 text-xs sm:text-sm" novalidate>
+          <div>
+            <label for="${curId}" class="block text-xs font-semibold text-slate-600 mb-1">Current Password</label>
+            <input type="password" id="${curId}" name="currentPassword" required autocomplete="current-password" placeholder="Enter current password" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm outline-none focus:ring-2 focus:ring-ustp-navy">
+          </div>
+          <div class="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label for="${newId}" class="block text-xs font-semibold text-slate-600 mb-1">New Password</label>
+              <input type="password" id="${newId}" name="newPassword" required minlength="8" autocomplete="new-password" data-csp-input="updateChangePwdChecklist(this)" placeholder="Create strong password" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm outline-none focus:ring-2 focus:ring-ustp-navy">
+            </div>
+            <div>
+              <label for="${confirmId}" class="block text-xs font-semibold text-slate-600 mb-1">Confirm New Password</label>
+              <input type="password" id="${confirmId}" name="confirmPassword" required minlength="8" autocomplete="new-password" data-csp-input="updateChangePwdChecklist(this)" placeholder="Re-type new password" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm outline-none focus:ring-2 focus:ring-ustp-navy">
+            </div>
+          </div>
+          <ul class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px] bg-white p-2.5 rounded-xl border border-slate-200" data-pwd-checklist="1">
+            <li data-rule="len" class="text-slate-400 font-medium">• 8+ characters</li>
+            <li data-rule="upper" class="text-slate-400 font-medium">• Uppercase (A-Z)</li>
+            <li data-rule="lower" class="text-slate-400 font-medium">• Lowercase (a-z)</li>
+            <li data-rule="num" class="text-slate-400 font-medium">• Number (0-9)</li>
+            <li data-rule="sym" class="text-slate-400 font-medium">• Symbol (!@#$…)</li>
+            <li data-rule="match" class="text-slate-400 font-medium">• Passwords match</li>
+          </ul>
+          <div id="${errId}" class="hidden text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 font-medium"></div>
+          <div class="flex justify-end">
+            <button type="submit" id="${submitBtnId}" class="bg-ustp-navy hover:bg-ustp-navyLight text-white px-4 py-2 rounded-xl font-bold text-xs shadow-sm transition">
+              Save New Password
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function initChangePasswordAccordions() {
+  document.querySelectorAll('[data-change-pwd-host]').forEach(host => {
+    if (host.dataset.rendered === '1') return;
+    const prefix = host.getAttribute('data-change-pwd-host') || 'acc';
+    host.innerHTML = buildChangePasswordAccordionHtml(prefix);
+    host.dataset.rendered = '1';
+  });
+}
+
+function updateChangePwdChecklist(inputEl) {
+  const form = inputEl && inputEl.closest ? inputEl.closest('form') : null;
+  if (!form) return;
+  const newInp = form.querySelector('input[name="newPassword"]');
+  const confirmInp = form.querySelector('input[name="confirmPassword"]');
+  const newVal = newInp ? newInp.value : '';
+  const confirmVal = confirmInp ? confirmInp.value : '';
+  const rules = {
+    len: newVal.length >= 8,
+    upper: /[A-Z]/.test(newVal),
+    lower: /[a-z]/.test(newVal),
+    num: /[0-9]/.test(newVal),
+    sym: /[^A-Za-z0-9]/.test(newVal),
+    match: confirmVal.length > 0 && newVal === confirmVal
+  };
+  const labels = {
+    len: '8+ characters',
+    upper: 'Uppercase (A-Z)',
+    lower: 'Lowercase (a-z)',
+    num: 'Number (0-9)',
+    sym: 'Symbol (!@#$…)',
+    match: 'Passwords match'
+  };
+  Object.keys(rules).forEach(rule => {
+    const li = form.querySelector(`[data-rule="${rule}"]`);
+    if (!li) return;
+    const ok = rules[rule];
+    li.className = ok ? 'text-emerald-700 font-bold' : 'text-slate-400 font-medium';
+    li.textContent = (ok ? '✓ ' : '• ') + labels[rule];
+  });
+}
+
+async function submitChangePassword(e, formEl) {
+  if (e && typeof e.preventDefault === 'function') e.preventDefault();
+  const form = formEl || (e && e.target && e.target.closest ? e.target.closest('form') : null);
+  if (!form || form.dataset.submitting === '1') return;
+
+  const prefix = form.getAttribute('data-prefix') || 'acc';
+  const curInp = form.querySelector('input[name="currentPassword"]');
+  const newInp = form.querySelector('input[name="newPassword"]');
+  const confirmInp = form.querySelector('input[name="confirmPassword"]');
+  const errEl = document.getElementById(`${prefix}ChangePwdError`);
+  const submitBtnId = `${prefix}ChangePwdSubmitBtn`;
+
+  const setInlineErr = (msg) => {
+    if (!errEl) return;
+    if (!msg) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    } else {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    }
+  };
+
+  setInlineErr('');
+  const currentPassword = curInp ? curInp.value : '';
+  const newPassword = newInp ? newInp.value : '';
+  const confirmPassword = confirmInp ? confirmInp.value : '';
+
+  if (!currentPassword) {
+    setInlineErr('Please enter your current password.');
+    return;
+  }
+  const hasUpper = /[A-Z]/.test(newPassword);
+  const hasLower = /[a-z]/.test(newPassword);
+  const hasNum = /[0-9]/.test(newPassword);
+  const hasSym = /[^A-Za-z0-9]/.test(newPassword);
+  if (newPassword.length < 8 || !hasUpper || !hasLower || !hasNum || !hasSym) {
+    setInlineErr('New password must be at least 8 characters and include uppercase, lowercase, number, and symbol.');
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setInlineErr('New password and confirmation do not match.');
+    return;
+  }
+  if (newPassword === currentPassword) {
+    setInlineErr('New password must be different from your current password.');
+    return;
+  }
+
+  form.dataset.submitting = '1';
+  setButtonLoading(submitBtnId, true);
+  try {
+    const res = await fetch(`${API_BASE}/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ currentPassword, newPassword })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setInlineErr(data.error || 'Could not update password.');
+      return;
+    }
+    if (data.user) {
+      state.currentUser = data.user;
+      localStorage.setItem('vitacall_user', JSON.stringify(data.user));
+    }
+    resetPasswordFields(form, true);
+    updateChangePwdChecklist(newInp);
+    showToast('Password updated! Other active sessions have been signed out.', 'success');
+  } catch (err) {
+    console.error('Change password error:', err);
+    setInlineErr('Server communication error while updating password.');
+  } finally {
+    delete form.dataset.submitting;
+    setButtonLoading(submitBtnId, false);
+  }
+}
+
+// =========================================================================
 // TASK 4: LOADING HELPERS
 // =========================================================================
 
@@ -797,6 +1065,7 @@ async function handleLoginSubmit(e) {
     state.token = null;
     state.currentUser = data.user;
     state.lastActivityTime = Date.now();
+    resetPasswordFields(document.getElementById('loginForm') || document, true);
     if (data.systemSettings) {
       state.systemSettings = data.systemSettings;
       applySystemSettingsBranding(data.systemSettings);
@@ -877,11 +1146,13 @@ async function handleRegisterSubmit(e) {
     // Clear the registration form and switch auth tab back to Sign In for future logouts
     const regForm = document.getElementById('registerForm');
     if (regForm) regForm.reset();
+    resetPasswordFields(regForm || document, true);
     switchAuthTab('login');
 
     state.token = null;
     state.currentUser = data.user;
     state.lastActivityTime = Date.now();
+    resetPasswordFields(document.getElementById('loginForm') || document, true);
     localStorage.removeItem('vitacall_token');
     localStorage.setItem('vitacall_user', JSON.stringify(data.user));
 
@@ -1040,7 +1311,11 @@ async function submitForcePasswordChange(e) {
       state.currentUser = data.user;
       localStorage.setItem('vitacall_user', JSON.stringify(data.user));
     }
-    document.getElementById('forcePasswordChangeModal').classList.add('hidden');
+    const fModal = document.getElementById('forcePasswordChangeModal');
+    if (fModal) {
+      fModal.classList.add('hidden');
+      resetPasswordFields(fModal, true);
+    }
     showToast('Password updated! Your account is now secured.', 'success');
     await refreshData(true);
   } catch (err) {
@@ -1200,10 +1475,21 @@ function navigate(viewName) {
     }
   } else if (viewName && typeof viewName === 'string' && viewName.startsWith('request:')) {
     targetView = 'dashboard';
+    const reqId = viewName.slice('request:'.length);
     if (state.currentUser && state.currentUser.role === 'requester') {
       state.studentSubTab = 'overview';
+      targetSection = 'activeRequestContainer';
+    } else if (state.currentUser && (state.currentUser.role === 'doctor' || state.currentUser.role === 'personnel')) {
+      state.personnelSubTab = 'queue';
+      state.queueFilter = 'all';
+      if (reqId && reqId !== 'active') {
+        state._flashingRequestIds = state._flashingRequestIds || {};
+        state._flashingRequestIds[reqId] = Date.now() + 2600;
+        targetSection = `queueCard_${reqId}`;
+      } else {
+        targetSection = 'personnelQueueList';
+      }
     }
-    targetSection = 'activeRequestContainer';
   }
 
   state._prevView = state.activeView;
@@ -1388,7 +1674,6 @@ function applyUserDisplayPreferences() {
 async function saveRoleDashboardSettings(e, role) {
   e.preventDefault();
   let settings = {};
-  let newPassword = '';
   let btnId = role === 'requester' ? 'btnSaveStudentSettings' : 'btnSavePersonnelSettings';
 
   if (role === 'requester') {
@@ -1402,7 +1687,6 @@ async function saveRoleDashboardSettings(e, role) {
       compactView: document.getElementById('stuSetCompactView').checked,
       highContrastBadges: document.getElementById('stuSetHighContrast').checked
     };
-    newPassword = (document.getElementById('stuSetNewPassword').value || '').trim();
   } else if (role === 'personnel') {
     settings = {
       dutyStatus: document.getElementById('perSetDutyStatus').value,
@@ -1418,14 +1702,12 @@ async function saveRoleDashboardSettings(e, role) {
       settings.weeklySchedule = collectDoctorWeeklyScheduleFromDom();
       settings.leaveRanges = Array.isArray(_doctorLeaveDraft) ? _doctorLeaveDraft : [];
     }
-    newPassword = (document.getElementById('perSetNewPassword').value || '').trim();
   }
 
   setButtonLoading(btnId, true);
   try {
     await delay(APP_LOADING_DELAY_MS);
     const payload = { settings };
-    if (newPassword) payload.newPassword = newPassword;
 
     const res = await fetch(`${API_BASE}/users/settings`, {
       method: 'PUT',
@@ -1445,9 +1727,6 @@ async function saveRoleDashboardSettings(e, role) {
       state.currentUser = data.user;
       localStorage.setItem('vitacall_user', JSON.stringify(state.currentUser));
     }
-
-    if (role === 'requester') document.getElementById('stuSetNewPassword').value = '';
-    if (role === 'personnel') document.getElementById('perSetNewPassword').value = '';
 
     applyUserDisplayPreferences();
     renderGlobalAnnouncementsBar();
@@ -1492,76 +1771,120 @@ function isAdminWorkspaceBusy() {
   return false;
 }
 
+function trackChangedRequests(nextReqs) {
+  const prevMap = state._reqStateMap || {};
+  const nextMap = {};
+  const now = Date.now();
+  const changedIds = [];
+  (Array.isArray(nextReqs) ? nextReqs : []).forEach(r => {
+    const sig = `${r.status}|${(r.timeline || []).length}|${Boolean(r.needsReassignment)}|${r.assignedTo ? r.assignedTo.id : ''}`;
+    nextMap[r.id] = sig;
+    if (state._hasReqSnapshot && prevMap[r.id] !== sig) {
+      changedIds.push(r.id);
+      state._flashingRequestIds = state._flashingRequestIds || {};
+      state._flashingRequestIds[r.id] = now + 2600;
+    }
+  });
+  state._reqStateMap = nextMap;
+  state._hasReqSnapshot = true;
+  return changedIds;
+}
+
+function trackChangedNurses(nextNurses) {
+  const prevMap = state._nurseStateMap || {};
+  const nextMap = {};
+  const now = Date.now();
+  const changedIds = [];
+  (Array.isArray(nextNurses) ? nextNurses : []).forEach(n => {
+    const disp = n.dispatchState || n.effectiveStatus || '';
+    const sig = `${disp}|${n.activeAssignedCount || 0}|${n.enRouteCount || 0}|${n.inProgressCount || 0}`;
+    nextMap[n.id] = sig;
+    if (state._hasNurseSnapshot && prevMap[n.id] !== sig) {
+      changedIds.push(n.id);
+      state._flashingNurseIds = state._flashingNurseIds || {};
+      state._flashingNurseIds[n.id] = now + 2600;
+    }
+  });
+  state._nurseStateMap = nextMap;
+  state._hasNurseSnapshot = true;
+  return changedIds;
+}
+
 async function pollLiveUpdates() {
   if (!state.currentUser || state.currentUser.mustChangePassword || state._pollInFlight) return;
   state._pollInFlight = true;
   state._pollTickCount = (state._pollTickCount || 0) + 1;
   const role = state.currentUser.role;
   try {
-    const fetches = [
-      fetch(`${API_BASE}/requests`, { credentials: 'same-origin' }),
-      fetch(`${API_BASE}/notifications`, { credentials: 'same-origin' })
-    ];
-    const checkAnnouncements = state._pollTickCount % 2 === 0;
-    if (checkAnnouncements) {
-      fetches.push(fetch(`${API_BASE}/announcements`, { credentials: 'same-origin' }));
-    }
-    const checkVerif = role === 'requester' && state.currentUser.verificationStatus !== 'verified';
-    if (checkVerif) {
-      fetches.push(fetch(`${API_BASE}/verification/status`, { credentials: 'same-origin' }));
-    }
-
-    const responses = await Promise.all(fetches);
-    let idx = 0;
-    const reqRes = responses[idx++];
-    const notifRes = responses[idx++];
-    const annRes = checkAnnouncements ? responses[idx++] : null;
-    const verifRes = checkVerif ? responses[idx++] : null;
-
-    if ((reqRes && reqRes.status === 401) || (notifRes && notifRes.status === 401)) {
+    const syncRes = await fetch(`${API_BASE}/live-sync`, { credentials: 'same-origin' });
+    if (syncRes && syncRes.status === 401) {
       clearSession('auth');
       showToast('Your session has expired. Please sign in again.', 'warning');
       return;
     }
+    if (!syncRes || !syncRes.ok) return;
+    const data = await syncRes.json();
 
     let requestsChanged = false;
     let notifsChanged = false;
     let annChanged = false;
+    let nursesChanged = false;
+    let clinChanged = false;
     let verifChanged = false;
 
-    if (reqRes && reqRes.ok) {
-      const nextReqs = await reqRes.json();
-      const nextSig = JSON.stringify(nextReqs);
+    if (Array.isArray(data.requests)) {
+      const nextSig = JSON.stringify(data.requests);
       if (nextSig !== state._lastRequestsSig) {
+        trackChangedRequests(data.requests);
         state._lastRequestsSig = nextSig;
-        state.requests = nextReqs;
+        state.requests = data.requests;
         requestsChanged = true;
       }
     }
 
-    if (notifRes && notifRes.ok) {
-      const nextNotifs = await notifRes.json();
-      const nextNotifSig = JSON.stringify(nextNotifs);
+    if (Array.isArray(data.notifications)) {
+      const nextNotifSig = JSON.stringify(data.notifications);
       if (nextNotifSig !== state._lastNotifSig) {
         state._lastNotifSig = nextNotifSig;
-        state.notifications = nextNotifs;
-        updateNotificationsUI();
+        state.notifications = data.notifications;
         notifsChanged = true;
       }
     }
 
-    if (annRes && annRes.ok) {
-      const nextAnn = await annRes.json();
-      const nextAnnSig = JSON.stringify(nextAnn);
+    if (Array.isArray(data.announcements)) {
+      const nextAnnSig = JSON.stringify(data.announcements);
       if (nextAnnSig !== state._lastAnnSig) {
         state._lastAnnSig = nextAnnSig;
-        state.announcements = nextAnn;
+        state.announcements = data.announcements;
         annChanged = true;
       }
     }
 
-    if (verifRes && verifRes.ok) {
-      const vData = await verifRes.json();
+    if (Array.isArray(data.clinicalRecords)) {
+      const nextClinSig = JSON.stringify(data.clinicalRecords);
+      if (nextClinSig !== state._lastClinSig) {
+        state._lastClinSig = nextClinSig;
+        state.clinicalRecords = data.clinicalRecords;
+        clinChanged = true;
+      }
+    }
+
+    if (Array.isArray(data.nurses)) {
+      const nextNurseSig = JSON.stringify(data.nurses);
+      if (nextNurseSig !== state._lastNursesSig) {
+        trackChangedNurses(data.nurses);
+        state._lastNursesSig = nextNurseSig;
+        state.nurses = data.nurses;
+        nursesChanged = true;
+      }
+    }
+
+    if (Array.isArray(data.certificates) && role === 'requester') {
+      state.certificates = data.certificates;
+    }
+
+    if (data.verification && role === 'requester') {
+      const vData = data.verification;
       if (vData.verificationStatus && vData.verificationStatus !== state.currentUser.verificationStatus) {
         state.currentUser.verificationStatus = vData.verificationStatus;
         state.currentUser.verifiedAt = vData.verifiedAt || null;
@@ -1572,39 +1895,25 @@ async function pollLiveUpdates() {
       }
     }
 
-    if (!requestsChanged && !notifsChanged && !annChanged && !verifChanged) return;
+    if (notifsChanged || requestsChanged) {
+      updateNotificationsUI();
+    }
+
+    if (!requestsChanged && !notifsChanged && !annChanged && !nursesChanged && !clinChanged && !verifChanged) return;
 
     if (annChanged) {
       renderGlobalAnnouncementsBar();
     }
 
-    if ((requestsChanged || notifsChanged) && (role === 'personnel' || role === 'doctor' || role === 'admin')) {
-      const extraFetches = [fetch(`${API_BASE}/clinical-records`, { credentials: 'same-origin' })];
-      if (role === 'doctor' || role === 'admin') extraFetches.push(fetch(`${API_BASE}/nurses`, { credentials: 'same-origin' }));
-      if (role === 'admin') {
-        extraFetches.push(
-          fetch(`${API_BASE}/admin/stats`, { credentials: 'same-origin' }),
-          fetch(`${API_BASE}/admin/verifications`, { credentials: 'same-origin' }),
-          fetch(`${API_BASE}/admin/password-reset-tickets`, { credentials: 'same-origin' })
-        );
-      }
-      const extraRes = await Promise.all(extraFetches);
-      let eIdx = 0;
-      const clinRes = extraRes[eIdx++];
-      const nursesRes = (role === 'doctor' || role === 'admin') ? extraRes[eIdx++] : null;
-      const statsRes = role === 'admin' ? extraRes[eIdx++] : null;
-      const adminVerifRes = role === 'admin' ? extraRes[eIdx++] : null;
-      const ticketsRes = role === 'admin' ? extraRes[eIdx++] : null;
-
-      if (clinRes && clinRes.ok) state.clinicalRecords = await clinRes.json();
-      if (nursesRes && nursesRes.ok) state.nurses = await nursesRes.json();
-      if (statsRes && statsRes.ok) state.stats = await statsRes.json();
-      if (adminVerifRes && adminVerifRes.ok) state.adminVerifications = await adminVerifRes.json();
-      if (ticketsRes && ticketsRes.ok) state.adminResetTickets = await ticketsRes.json();
-    }
-    if ((requestsChanged || notifsChanged) && role === 'requester') {
-      const certRes = await fetch(`${API_BASE}/certificates`, { credentials: 'same-origin' });
-      if (certRes && certRes.ok) state.certificates = await certRes.json();
+    if ((requestsChanged || notifsChanged) && role === 'admin') {
+      const extraRes = await Promise.all([
+        fetch(`${API_BASE}/admin/stats`, { credentials: 'same-origin' }),
+        fetch(`${API_BASE}/admin/verifications`, { credentials: 'same-origin' }),
+        fetch(`${API_BASE}/admin/password-reset-tickets`, { credentials: 'same-origin' })
+      ]);
+      if (extraRes[0] && extraRes[0].ok) state.stats = await extraRes[0].json();
+      if (extraRes[1] && extraRes[1].ok) state.adminVerifications = await extraRes[1].json();
+      if (extraRes[2] && extraRes[2].ok) state.adminResetTickets = await extraRes[2].json();
     }
 
     if (role === 'requester') {
@@ -1617,6 +1926,7 @@ async function pollLiveUpdates() {
       }
     } else if (role === 'personnel' || role === 'doctor') {
       renderPersonnelCounters();
+      renderDoctorNurseDispatchPanel();
       if (state.personnelSubTab === 'queue' && !isPersonnelQueueBusy()) {
         renderPersonnelQueueList();
       } else if (state.personnelSubTab === 'certificates' && !isPersonnelQueueBusy()) {
@@ -1660,12 +1970,12 @@ async function refreshData(renderAll = true) {
 
     if (reqRes.ok) {
       state.requests = await reqRes.json();
+      trackChangedRequests(state.requests);
       state._lastRequestsSig = JSON.stringify(state.requests);
     }
     if (notifRes.ok) {
       state.notifications = await notifRes.json();
       state._lastNotifSig = JSON.stringify(state.notifications);
-      updateNotificationsUI();
     }
     if (annRes.ok) {
       state.announcements = await annRes.json();
@@ -1683,9 +1993,17 @@ async function refreshData(renderAll = true) {
       }
       const [statsRes, clinRes, nursesRes] = await Promise.all(fetches);
       if (statsRes && statsRes.ok) state.stats = await statsRes.json();
-      if (clinRes && clinRes.ok) state.clinicalRecords = await clinRes.json();
-      if (nursesRes && nursesRes.ok) state.nurses = await nursesRes.json();
+      if (clinRes && clinRes.ok) {
+        state.clinicalRecords = await clinRes.json();
+        state._lastClinSig = JSON.stringify(state.clinicalRecords);
+      }
+      if (nursesRes && nursesRes.ok) {
+        state.nurses = await nursesRes.json();
+        trackChangedNurses(state.nurses);
+        state._lastNursesSig = JSON.stringify(state.nurses);
+      }
     }
+    updateNotificationsUI();
 
     if (state.currentUser.role === 'admin') {
       const [auditRes, usersRes, secRes, recRes, setRes, ticketsRes, verifRes] = await Promise.all([
@@ -1836,7 +2154,7 @@ function renderProfileView() {
     }
   }
 
-  document.getElementById('profNewPassword').value = '';
+  resetPasswordFields(document.getElementById('viewProfile'), true);
 
   // Task 5: render profile picture upload section
   renderProfilePictureSection();
@@ -2134,12 +2452,10 @@ async function handleProfileUpdate(e) {
   const isStudent = state.currentUser.role === 'requester';
   const name = document.getElementById('profName').value.trim();
   const phone = document.getElementById('profPhone').value.trim();
-  const newPassword = document.getElementById('profNewPassword').value;
 
   const pendingPhoto = _pendingProfilePicDataUrl;
 
   const payload = { name, phone };
-  if (newPassword && newPassword.trim().length >= 6) payload.newPassword = newPassword.trim();
   if (pendingPhoto) {
     payload.profilePicture = pendingPhoto;
     if (state.currentUser) state.currentUser.profilePicture = pendingPhoto;
@@ -2583,8 +2899,9 @@ function renderStudentActiveRequest() {
     </div>
   ` : '';
 
+  const isTrackerFlashing = Boolean(state._flashingRequestIds && state._flashingRequestIds[activeReq.id] > Date.now());
   container.innerHTML = `
-    <div class="bg-white rounded-2xl p-5 sm:p-6 border-2 border-ustp-gold/50 shadow-md space-y-4">
+    <div class="bg-white rounded-2xl p-5 sm:p-6 border-2 border-ustp-gold/50 shadow-md space-y-4 ${isTrackerFlashing ? 'vc-row-flash' : ''}">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
         <div class="flex items-center space-x-2.5">
           <span class="w-3 h-3 rounded-full bg-amber-500 animate-pulse"></span>
@@ -3100,7 +3417,138 @@ function renderPersonnelDashboard() {
 
   switchPersonnelTab(state.personnelSubTab || 'queue');
   renderPersonnelCounters();
+  renderDoctorNurseDispatchPanel();
   renderPersonnelQueueList();
+}
+
+function getRequestStatusBadgeHtml(status) {
+  const s = String(status || 'pending');
+  const map = {
+    pending: 'bg-amber-100 text-amber-900 border-amber-300',
+    assigned: 'bg-sky-100 text-sky-900 border-sky-300',
+    en_route: 'bg-amber-500 text-white border-amber-600 shadow-sm',
+    in_progress: 'bg-blue-700 text-white border-blue-800 shadow-sm',
+    awaiting_doctor: 'bg-indigo-100 text-indigo-900 border-indigo-300',
+    returned_to_nurse: 'bg-rose-100 text-rose-900 border-rose-300',
+    completed: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    cancelled: 'bg-slate-100 text-slate-600 border-slate-300'
+  };
+  const labelMap = {
+    pending: 'Pending Triage',
+    assigned: 'Assigned',
+    en_route: 'En Route',
+    in_progress: 'In Progress',
+    awaiting_doctor: 'Awaiting Doctor Validation',
+    returned_to_nurse: 'Returned to Nurse',
+    completed: 'Completed',
+    cancelled: 'Cancelled'
+  };
+  const cls = map[s] || 'bg-slate-100 text-slate-800 border-slate-300';
+  const dot = (s === 'en_route' || s === 'in_progress')
+    ? '<span class="w-1.5 h-1.5 rounded-full bg-white animate-pulse inline-block mr-1"></span>'
+    : '';
+  return `<span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase border ${cls}">${dot}${escHtml(labelMap[s] || s.replace(/_/g, ' '))}</span>`;
+}
+
+function buildCompactDispatchStepperHtml(req) {
+  const mapped = req.status === 'returned_to_nurse' ? 'in_progress' : req.status;
+  const steps = [
+    { key: 'assigned', label: 'Assigned' },
+    { key: 'en_route', label: 'En Route' },
+    { key: 'in_progress', label: 'In Progress' },
+    { key: 'awaiting_doctor', label: 'Submitted' },
+    { key: 'completed', label: 'Signed' }
+  ];
+  const idx = steps.findIndex(st => st.key === mapped);
+  if (idx < 0) return '';
+  return `
+    <div class="bg-slate-50/90 border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-1 overflow-x-auto text-[10px]">
+      ${steps.map((st, i) => {
+        const done = i < idx;
+        const active = i === idx;
+        const badgeCls = active
+          ? (st.key === 'en_route'
+              ? 'bg-amber-500 text-white font-extrabold'
+              : (st.key === 'in_progress' ? 'bg-blue-700 text-white font-extrabold' : 'bg-ustp-navy text-white font-extrabold'))
+          : (done ? 'bg-emerald-100 text-emerald-800 font-bold' : 'bg-white text-slate-400 border border-slate-200');
+        return `
+          <div class="flex items-center gap-1 flex-shrink-0">
+            <span class="px-2 py-0.5 rounded-full ${badgeCls}">${done ? '✓ ' : ''}${escHtml(st.label)}</span>
+            ${i < steps.length - 1 ? '<span class="text-slate-300">→</span>' : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderDoctorNurseDispatchPanel() {
+  const panel = document.getElementById('doctorNurseDispatchPanel');
+  if (!panel) return;
+  const isDoctor = state.currentUser && (state.currentUser.role === 'doctor' || state.currentUser.role === 'admin');
+  if (!isDoctor) {
+    panel.classList.add('hidden');
+    panel.innerHTML = '';
+    return;
+  }
+  const nurses = Array.isArray(state.nurses) ? state.nurses : [];
+  if (nurses.length === 0) {
+    panel.classList.add('hidden');
+    return;
+  }
+  const now = Date.now();
+  const enRouteTotal = nurses.reduce((acc, n) => acc + (n.enRouteCount || 0), 0);
+  const inProgTotal = nurses.reduce((acc, n) => acc + (n.inProgressCount || 0), 0);
+
+  panel.classList.remove('hidden');
+  panel.innerHTML = `
+    <div class="bg-white rounded-2xl p-3.5 sm:p-4 border border-slate-200 shadow-sm space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 text-xs font-extrabold text-slate-800">
+          <span class="w-2 h-2 rounded-full ${enRouteTotal + inProgTotal > 0 ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}"></span>
+          <span>Live Nurse Dispatch &amp; Availability</span>
+        </div>
+        <div class="flex items-center gap-1.5 text-[11px] font-bold">
+          ${enRouteTotal > 0 ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-full">🚑 ${enRouteTotal} En Route</span>` : ''}
+          ${inProgTotal > 0 ? `<span class="bg-blue-100 text-blue-900 border border-blue-300 px-2 py-0.5 rounded-full">🩺 ${inProgTotal} On-Site</span>` : ''}
+          <span class="text-[10px] text-slate-400 font-normal">Auto-updates every 5s</span>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        ${nurses.map(n => {
+          const dState = n.dispatchState || n.effectiveStatus || 'on_duty';
+          const isFlash = Boolean(state._flashingNurseIds && state._flashingNurseIds[n.id] > now);
+          const firstDisp = Array.isArray(n.activeDispatches) && n.activeDispatches.length > 0 ? n.activeDispatches[0] : null;
+          let badgeCls = 'bg-emerald-50 text-emerald-800 border-emerald-200';
+          let statusLabel = '🟢 On Duty';
+          if (dState === 'en_route') {
+            badgeCls = 'bg-amber-50 text-amber-950 border-amber-300';
+            statusLabel = `🟡 En Route${firstDisp && firstDisp.boardingHouse ? ` → ${firstDisp.boardingHouse}` : ''}`;
+          } else if (dState === 'in_progress') {
+            badgeCls = 'bg-blue-50 text-blue-900 border-blue-300';
+            statusLabel = `🔵 In Progress${firstDisp && firstDisp.boardingHouse ? ` (${firstDisp.boardingHouse})` : ''}`;
+          } else if (dState === 'dispatched') {
+            badgeCls = 'bg-amber-50 text-amber-900 border-amber-200';
+            statusLabel = '🟡 On-Site';
+          } else if (dState === 'off_duty') {
+            badgeCls = 'bg-slate-100 text-slate-600 border-slate-200';
+            statusLabel = `⚪ Off Duty${n.offDutyUntil ? ` (${n.offDutyUntil})` : ''}`;
+          }
+          return `
+            <div class="p-2.5 rounded-xl border ${badgeCls} ${isFlash ? 'vc-row-flash' : ''} flex items-center justify-between gap-2 text-xs">
+              <div class="min-w-0">
+                <div class="font-bold text-slate-900 truncate">${escHtml(n.name)}</div>
+                <div class="text-[11px] font-semibold truncate">${escHtml(statusLabel)}</div>
+              </div>
+              <span class="px-2 py-0.5 rounded-lg bg-white/80 border border-slate-200/80 text-[10px] font-mono font-bold text-slate-700 flex-shrink-0">
+                ${Number(n.activeAssignedCount || 0)} open
+              </span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `;
 }
 
 function renderPersonnelCounters() {
@@ -3121,6 +3569,7 @@ function renderPersonnelCounters() {
   if (completedEl) {
     completedEl.textContent = state.requests.filter(r => r.status === 'completed').length;
   }
+  renderDoctorNurseDispatchPanel();
 }
 
 function filterQueue(filter) {
@@ -3261,9 +3710,19 @@ function renderPersonnelQueueList() {
           </button>
         `;
       } else if (['assigned', 'en_route', 'in_progress', 'returned_to_nurse'].includes(req.status)) {
+        const stepCls = req.status === 'en_route'
+          ? 'bg-amber-50 text-amber-900 border-amber-300'
+          : (req.status === 'in_progress'
+              ? 'bg-blue-50 text-blue-900 border-blue-300'
+              : (req.status === 'returned_to_nurse' ? 'bg-rose-50 text-rose-900 border-rose-300' : 'bg-teal-50 text-teal-800 border-teal-200'));
+        const stepVerb = req.status === 'en_route'
+          ? 'En Route to Boarding House'
+          : (req.status === 'in_progress'
+              ? 'On-Site Checkup In Progress'
+              : (req.status === 'returned_to_nurse' ? 'Returned to Nurse for Revision' : 'Assigned to Nurse'));
         actionControlsHtml = `
-          <span class="bg-teal-50 text-teal-800 border border-teal-200 px-3 py-1 rounded-lg text-xs font-bold">
-            🩺 Assigned to ${escHtml(req.assignedTo ? req.assignedTo.name : 'Campus Nurse')} (${escHtml(req.status.replace(/_/g, ' ').toUpperCase())})
+          <span class="${stepCls} border px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5">
+            <span>🩺 ${escHtml(req.assignedTo ? req.assignedTo.name : 'Campus Nurse')} • ${escHtml(stepVerb)}</span>
           </span>
         `;
       } else if (req.status === 'completed') {
@@ -3325,8 +3784,11 @@ function renderPersonnelQueueList() {
       }
     }
 
+    const isCardFlashing = Boolean(state._flashingRequestIds && state._flashingRequestIds[req.id] > Date.now());
+    const compactStepperHtml = buildCompactDispatchStepperHtml(req);
+
     return `
-      <div class="bg-white rounded-2xl p-4 sm:p-5 border-2 ${isUrgent ? 'border-rose-300 shadow-md' : 'border-slate-200/90 shadow-sm'} hover:shadow-md transition space-y-3.5 overflow-hidden">
+      <div id="queueCard_${escHtml(req.id)}" class="bg-white rounded-2xl p-4 sm:p-5 border-2 ${isUrgent ? 'border-rose-300 shadow-md' : 'border-slate-200/90 shadow-sm'} ${isCardFlashing ? 'vc-row-flash' : ''} hover:shadow-md transition space-y-3.5 overflow-hidden">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
           <div class="flex items-center space-x-2 flex-wrap gap-y-1">
             <span class="font-mono font-bold text-xs text-slate-500">${req.id}</span>
@@ -3363,11 +3825,12 @@ function renderPersonnelQueueList() {
         </div>
         ${returnAlertHtml}
         ${nurseDraftSummaryHtml}
+        ${compactStepperHtml}
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
-          <div class="text-xs min-w-0">
+          <div class="text-xs min-w-0 flex items-center flex-wrap gap-1.5">
             <span class="text-slate-400 font-medium">Status:</span>
-            <span class="font-bold text-slate-800 uppercase ml-1">${req.status.replace(/_/g, ' ')}</span>
-            ${req.assignedTo ? `<span class="text-slate-500 text-[11px] ml-1">(${req.assignedTo.name})</span>` : ''}
+            ${getRequestStatusBadgeHtml(req.status)}
+            ${req.assignedTo ? `<span class="text-slate-500 text-[11px]">(${escHtml(req.assignedTo.name)})</span>` : ''}
           </div>
           <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
             ${actionControlsHtml}
@@ -5774,7 +6237,11 @@ function openAdminUserModal(userId = null) {
 }
 
 function closeAdminUserModal() {
-  document.getElementById('adminUserModal').classList.add('hidden');
+  const modal = document.getElementById('adminUserModal');
+  if (modal) {
+    modal.classList.add('hidden');
+    resetPasswordFields(modal, true);
+  }
 }
 
 async function submitAdminUserForm(e) {
@@ -6124,7 +6591,11 @@ async function submitAdminPasswordReset(e) {
       showToast(data.error || 'Password reset failed', 'error');
       return;
     }
-    document.getElementById('adminResetPasswordModal').classList.add('hidden');
+    const resetModal = document.getElementById('adminResetPasswordModal');
+    if (resetModal) {
+      resetModal.classList.add('hidden');
+      resetPasswordFields(resetModal, true);
+    }
     showToast(data.message || 'Password securely reset!', 'success');
     await refreshData(true);
   } catch (err) {
@@ -7573,7 +8044,10 @@ function openConfirmActionModal(title, message, onConfirm, requirePassword = fal
 
 function closeConfirmActionModal() {
   const modal = document.getElementById('confirmActionModal');
-  if (modal) modal.classList.add('hidden');
+  if (modal) {
+    modal.classList.add('hidden');
+    resetPasswordFields(modal, true);
+  }
   const pwdInput = document.getElementById('confirmActionPasswordInput');
   if (pwdInput) pwdInput.value = '';
   state._pendingConfirmFn = null;
@@ -7741,6 +8215,25 @@ async function markAllNotificationsRead() {
   } catch (e) { }
 }
 
+function formatNotifMessageForViewer(n) {
+  if (!n) return '';
+  if (n.relatedRequestId && state.currentUser && (state.currentUser.role === 'doctor' || state.currentUser.role === 'admin')) {
+    const req = (state.requests || []).find(r => r.id === n.relatedRequestId);
+    if (req) {
+      const titleLower = (n.title || '').toLowerCase();
+      const nurseLabel = req.assignedTo && req.assignedTo.name ? req.assignedTo.name : 'Assigned nurse';
+      const dormLabel = req.boardingHouse || 'boarding house';
+      if (titleLower.includes('en route')) {
+        return `${nurseLabel} is on the way to ${dormLabel} (${req.id}).`;
+      }
+      if (titleLower.includes('in progress')) {
+        return `${nurseLabel} arrived at ${dormLabel} — checkup in progress (${req.id}).`;
+      }
+    }
+  }
+  return n.message || '';
+}
+
 function updateNotificationsUI() {
   const list = document.getElementById('notifList');
   const badge = document.getElementById('notifBadge');
@@ -7777,7 +8270,7 @@ function updateNotificationsUI() {
           </span>
           <span class="text-[9px] text-slate-400 font-normal flex-shrink-0">${new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
         </div>
-        <p class="text-slate-600 mt-0.5 leading-snug text-xs">${escHtml(n.message)}</p>
+        <p class="text-slate-600 mt-0.5 leading-snug text-xs">${escHtml(formatNotifMessageForViewer(n))}</p>
         ${isCertNotif ? `
           <div class="mt-1.5">
             <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-bold text-[10px] shadow-sm">
@@ -7989,10 +8482,23 @@ function initCspEventDelegation() {
     'closeAdminUserModal()': () => closeAdminUserModal(),
     'closeUserPermissionsModal()': () => closeUserPermissionsModal(),
     "document.getElementById('userDetailModal').classList.add('hidden')": () => document.getElementById('userDetailModal')?.classList.add('hidden'),
-    "document.getElementById('adminResetPasswordModal').classList.add('hidden')": () => document.getElementById('adminResetPasswordModal')?.classList.add('hidden'),
+    "document.getElementById('adminResetPasswordModal').classList.add('hidden')": () => {
+      const m = document.getElementById('adminResetPasswordModal');
+      if (m) {
+        m.classList.add('hidden');
+        resetPasswordFields(m, true);
+      }
+    },
     "document.getElementById('adminRecordModal').classList.add('hidden')": () => document.getElementById('adminRecordModal')?.classList.add('hidden'),
     'closeConfirmActionModal()': () => closeConfirmActionModal(),
-    "document.getElementById('forcePasswordChangeModal').classList.add('hidden')": () => document.getElementById('forcePasswordChangeModal')?.classList.add('hidden'),
+    "document.getElementById('forcePasswordChangeModal').classList.add('hidden')": () => {
+      const m = document.getElementById('forcePasswordChangeModal');
+      if (m) {
+        m.classList.add('hidden');
+        resetPasswordFields(m, true);
+      }
+    },
+    'togglePasswordVisibility(this)': (e, el) => togglePasswordVisibility(el),
     'openForgotPasswordModal()': () => openForgotPasswordModal(),
     'closeForgotPasswordModal()': () => closeForgotPasswordModal(),
     'closeAdminTempPasswordModal()': () => closeAdminTempPasswordModal(),
@@ -8025,7 +8531,8 @@ function initCspEventDelegation() {
     'renderAdminUsersTable()': () => renderAdminUsersTable(),
     'renderAdminAuditLogsTable()': () => renderAdminAuditLogsTable(),
     'renderAdminDataRecordsTable()': () => renderAdminDataRecordsTable(),
-    'onDocCertSearchInput()': () => onDocCertSearchInput()
+    'onDocCertSearchInput()': () => onDocCertSearchInput(),
+    'updateChangePwdChecklist(this)': (e, el) => updateChangePwdChecklist(el)
   };
 
   const CSP_SUBMIT_MAP = {
@@ -8037,6 +8544,7 @@ function initCspEventDelegation() {
     'submitAdminAnnouncement(event)': (e) => submitAdminAnnouncement(e),
     'saveAdminSystemSettings(event)': (e) => saveAdminSystemSettings(e),
     'handleProfileUpdate(event)': (e) => handleProfileUpdate(e),
+    'submitChangePassword(event)': (e, formEl) => submitChangePassword(e, formEl),
     'submitCheckupRequest(event)': (e) => submitCheckupRequest(e),
     'submitClinicalRecord(event)': (e) => submitClinicalRecord(e),
     'submitDoctorValidation(event)': (e) => submitDoctorValidation(e),

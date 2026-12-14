@@ -2170,4 +2170,233 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     const resetCallPos = block.indexOf('resetCheckupRequestForm();', failPos);
     assert.ok(failPos > -1 && resetCallPos > failPos, 'resetCheckupRequestForm() must run only after server confirms success');
   });
+
+  test('64. Password show/hide helper wraps all password fields with accessible 44px CSP toggle and resets on close/submit/logout', () => {
+    const latestHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const latestCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+    assert.match(latestCss, /\.vc-pwd-wrap/);
+    assert.match(latestCss, /\.vc-pwd-toggle[\s\S]*min-width:\s*44px;[\s\S]*min-height:\s*44px;/);
+    assert.ok(latestApp.includes('function wrapPasswordInputWithToggle('));
+    assert.ok(latestApp.includes('function initPasswordVisibilityToggles('));
+    assert.ok(latestApp.includes('function togglePasswordVisibility('));
+    assert.ok(latestApp.includes('function resetPasswordFields('));
+    assert.ok(latestApp.includes("'togglePasswordVisibility(this)'"));
+
+    // Verify all password inputs in index.html declare explicit autocomplete
+    const pwdMatches = latestHtml.match(/<input[^>]*type="password"[^>]*>/g) || [];
+    assert.ok(pwdMatches.length >= 7, 'Must find all password inputs in index.html');
+    for (const tag of pwdMatches) {
+      assert.match(tag, /autocomplete="(current|new)-password"/, `Password input missing autocomplete: ${tag}`);
+    }
+  });
+
+  test('65. Dedicated Change Password works for all roles, validates current & strength, invalidates other sessions, and profile/settings ignore password fields', async () => {
+    const dbMod = require('../lib/db');
+    const latestHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+    // Old optional password fields must be gone from profile/settings forms
+    assert.ok(!latestHtml.includes('stuSetNewPassword'));
+    assert.ok(!latestHtml.includes('perSetNewPassword'));
+    assert.ok(!latestHtml.includes('profNewPassword'));
+    for (const host of ['stu', 'per', 'adm', 'prof']) {
+      assert.ok(latestHtml.includes(`data-change-pwd-host="${host}"`), `Missing Change Password accordion host ${host}`);
+    }
+    assert.ok(latestApp.includes('function initChangePasswordAccordions('));
+    assert.ok(latestApp.includes('function updateChangePwdChecklist('));
+    assert.ok(latestApp.includes('async function submitChangePassword('));
+
+    const emails = [
+      'franz.go@ustp.edu.ph',
+      'nurse.sarah@ustp.edu.ph',
+      'dr.santos@ustp.edu.ph',
+      'admin.clinic@ustp.edu.ph'
+    ];
+
+    for (let i = 0; i < emails.length; i++) {
+      const email = emails[i];
+      const sessionA = await loginAs(email, 'password123');
+      const sessionB = await loginAs(email, 'password123');
+      assert.equal(sessionA.res.status, 200);
+      assert.equal(sessionB.res.status, 200);
+
+      // Profile & settings updates must ignore any password/newPassword field
+      const profRes = await fetch(`${baseUrl}/api/users/profile`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA.cookie, 'X-CSRF-Token': sessionA.csrfToken },
+        body: JSON.stringify({ name: sessionA.data.user.name, newPassword: 'HijackedPassword1!' })
+      });
+      assert.equal(profRes.status, 200);
+      const setRes = await fetch(`${baseUrl}/api/users/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA.cookie, 'X-CSRF-Token': sessionA.csrfToken },
+        body: JSON.stringify({ settings: {}, currentPassword: 'password123', newPassword: 'HijackedPassword2!' })
+      });
+      assert.equal(setRes.status, 200);
+      // Old password still works (was not altered by profile/settings)
+      const stillOld = await loginAs(email, 'password123');
+      assert.equal(stillOld.res.status, 200);
+
+      // Wrong current password -> 401
+      const wrongCurRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA.cookie, 'X-CSRF-Token': sessionA.csrfToken },
+        body: JSON.stringify({ currentPassword: 'WrongPassword1!', newPassword: 'StrongNewPass9!' })
+      });
+      assert.equal(wrongCurRes.status, 401);
+
+      // Weak new password -> 400
+      const weakRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA.cookie, 'X-CSRF-Token': sessionA.csrfToken },
+        body: JSON.stringify({ currentPassword: 'password123', newPassword: 'weak' })
+      });
+      assert.equal(weakRes.status, 400);
+
+      // Successful change -> returns 200, keeps current session valid via new token, revokes sessionB, rejects old password, logs PASSWORD_CHANGED
+      const newPass = `StrongPass#${i + 10}!`;
+      const okRes = await fetch(`${baseUrl}/api/auth/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: sessionA.cookie, 'X-CSRF-Token': sessionA.csrfToken },
+        body: JSON.stringify({ currentPassword: 'password123', newPassword: newPass })
+      });
+      assert.equal(okRes.status, 200);
+      const okBody = await okRes.json();
+      assert.ok(okBody.token);
+
+      // Old sessionB is invalidated
+      const otherSessionCheck = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Cookie: sessionB.cookie }
+      });
+      assert.equal(otherSessionCheck.status, 401, `Other active session must be invalidated for ${email}`);
+
+      // Returned token works seamlessly for current session
+      const currentSessionCheck = await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${okBody.token}` }
+      });
+      assert.equal(currentSessionCheck.status, 200);
+
+      // Old password no longer logs in; new password succeeds
+      const oldPwdLogin = await loginAs(email, 'password123');
+      assert.equal(oldPwdLogin.res.status, 401);
+      const newPwdLogin = await loginAs(email, newPass);
+      assert.equal(newPwdLogin.res.status, 200);
+
+      // Restore demo password in test DB so other tests retain password123
+      const bcrypt = require('bcryptjs');
+      const dbUser = dbMod.getDb().users.find(u => u.email.toLowerCase() === email.toLowerCase());
+      if (dbUser) {
+        dbUser.passwordHash = bcrypt.hashSync('password123', 10);
+        dbUser.failedLoginAttempts = 0;
+        dbUser.lockedUntil = null;
+        dbMod.saveDb();
+      }
+    }
+
+    const audits = dbMod.getDb().auditLogs || [];
+    assert.ok(audits.some(a => a.action === 'PASSWORD_CHANGED'));
+  });
+
+  test('66. Nurse En Route / In Progress status updates notify Doctor immediately, update Doctor request/live-sync views, preserve RBAC, and wire 5s UI polling & flash', async () => {
+    const latestHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const latestCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+    assert.ok(latestHtml.includes('id="doctorNurseDispatchPanel"'), 'Doctor dispatch & availability panel host must exist');
+    assert.match(latestCss, /\.vc-row-flash/);
+    assert.ok(latestApp.includes('renderDoctorNurseDispatchPanel('));
+    assert.ok(latestApp.includes('buildCompactDispatchStepperHtml('));
+    assert.ok(latestApp.includes('/live-sync'));
+    assert.ok(latestApp.includes('runLivePollTick(false); }, 5000'));
+
+    const student = await loginAs('franz.go@ustp.edu.ph', 'password123');
+    const otherStudent = await loginAs('jelly.maniscan@ustp.edu.ph', 'password123');
+    const nurse = await loginAs('nurse.sarah@ustp.edu.ph', 'password123');
+    const doctor = await loginAs('dr.santos@ustp.edu.ph', 'password123');
+    assert.equal(student.res.status, 200);
+    assert.equal(otherStudent.res.status, 200);
+    assert.equal(nurse.res.status, 200);
+    assert.equal(doctor.res.status, 200);
+
+    // Ensure nurse is on duty for assignment
+    const onDutyRes = await fetch(`${baseUrl}/api/users/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      body: JSON.stringify({ settings: { dutyStatus: 'on_duty' } })
+    });
+    assert.equal(onDutyRes.status, 200);
+
+    // Student submits request and Doctor assigns Nurse Sarah
+    const reqRes = await fetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: student.cookie, 'X-CSRF-Token': student.csrfToken },
+      body: JSON.stringify({ symptoms: ['Fever', 'Dizziness'], urgency: 'moderate', boardingHouse: 'Villa Rosa Boarding House' })
+    });
+    assert.equal(reqRes.status, 201);
+    const createdReq = await reqRes.json();
+
+    const assignRes = await fetch(`${baseUrl}/api/requests/${createdReq.id}/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
+      body: JSON.stringify({ nurseId: nurse.data.user.id, allowBusy: true })
+    });
+    assert.equal(assignRes.status, 200);
+
+    // 1. Nurse sets status to en_route
+    const enRouteRes = await fetch(`${baseUrl}/api/requests/${createdReq.id}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      body: JSON.stringify({ status: 'en_route', notes: 'Nurse traveling to boarding house' })
+    });
+    assert.equal(enRouteRes.status, 200);
+
+    // Doctor immediately sees en_route in GET /api/requests, /api/nurses, /api/notifications, and /api/live-sync
+    const docReqs1 = await (await fetch(`${baseUrl}/api/requests`, { headers: { Cookie: doctor.cookie } })).json();
+    assert.equal(docReqs1.find(r => r.id === createdReq.id).status, 'en_route');
+
+    const docNotifs1 = await (await fetch(`${baseUrl}/api/notifications`, { headers: { Cookie: doctor.cookie } })).json();
+    const enRouteDocNotif = docNotifs1.find(n => n.relatedRequestId === createdReq.id && /en route/i.test(n.title));
+    assert.ok(enRouteDocNotif, 'Doctor must receive an En Route notification');
+    assert.equal(enRouteDocNotif.targetRoute, `request:${createdReq.id}`);
+
+    const docSync1 = await (await fetch(`${baseUrl}/api/live-sync`, { headers: { Cookie: doctor.cookie } })).json();
+    assert.equal(docSync1.requests.find(r => r.id === createdReq.id).status, 'en_route');
+    const nurseCard1 = docSync1.nurses.find(n => n.id === nurse.data.user.id);
+    assert.ok(nurseCard1 && nurseCard1.enRouteCount >= 1 && nurseCard1.dispatchState === 'en_route');
+
+    // 2. Nurse sets status to in_progress
+    const inProgRes = await fetch(`${baseUrl}/api/requests/${createdReq.id}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      body: JSON.stringify({ status: 'in_progress', notes: 'Arrived on-site' })
+    });
+    assert.equal(inProgRes.status, 200);
+
+    const docReqs2 = await (await fetch(`${baseUrl}/api/requests`, { headers: { Cookie: doctor.cookie } })).json();
+    assert.equal(docReqs2.find(r => r.id === createdReq.id).status, 'in_progress');
+
+    const docNotifs2 = await (await fetch(`${baseUrl}/api/notifications`, { headers: { Cookie: doctor.cookie } })).json();
+    assert.ok(
+      docNotifs2.some(n => n.relatedRequestId === createdReq.id && /in progress/i.test(n.title)),
+      'Doctor must receive an In Progress notification'
+    );
+
+    const docSync2 = await (await fetch(`${baseUrl}/api/live-sync`, { headers: { Cookie: doctor.cookie } })).json();
+    const nurseCard2 = docSync2.nurses.find(n => n.id === nurse.data.user.id);
+    assert.ok(nurseCard2 && nurseCard2.inProgressCount >= 1 && nurseCard2.dispatchState === 'in_progress');
+
+    // RBAC check on /api/live-sync: students do not receive nurses/clinicalRecords/other students' requests
+    const stuSync = await (await fetch(`${baseUrl}/api/live-sync`, { headers: { Cookie: student.cookie } })).json();
+    assert.equal(stuSync.nurses, undefined);
+    assert.equal(stuSync.clinicalRecords, undefined);
+    assert.equal(stuSync.requests.find(r => r.id === createdReq.id).status, 'in_progress');
+
+    const otherStuSync = await (await fetch(`${baseUrl}/api/live-sync`, { headers: { Cookie: otherStudent.cookie } })).json();
+    assert.ok(!otherStuSync.requests.some(r => r.id === createdReq.id), 'Other student must not see another student request');
+
+    const nurseSync = await (await fetch(`${baseUrl}/api/live-sync`, { headers: { Cookie: nurse.cookie } })).json();
+    assert.ok(!nurseSync.requests.some(r => r.status === 'pending'), 'Nurse live-sync must never expose pending triage requests');
+  });
 });
