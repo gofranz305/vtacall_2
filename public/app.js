@@ -52,6 +52,7 @@ let state = {
   _nurseStateMap: {},
   _flashingRequestIds: {},
   _flashingNurseIds: {},
+  _triageDrafts: {},
   activeView: 'landing',
   studentSubTab: 'overview',
   personnelSubTab: 'queue',
@@ -358,10 +359,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   const refreshNursesForDoctor = async () => {
     if (state.currentUser && state.currentUser.role === 'doctor') {
       try {
-        const res = await fetch(`${API_BASE}/nurses`);
+        const res = await fetch(`${API_BASE}/nurses`, { credentials: 'same-origin' });
         if (res.ok) {
           state.nurses = await res.json();
-          if (state.activeView === 'dashboard' && !isPersonnelQueueBusy()) renderPersonnelQueueList();
+          trackChangedNurses(state.nurses);
+          state._lastNursesSig = JSON.stringify(state.nurses);
+          renderDoctorNurseDispatchPanel();
+          updateOpenTriageDropdowns(state.nurses);
+          if (state.activeView === 'dashboard' && state.personnelSubTab === 'queue' && !isPersonnelQueueBusy()) {
+            renderPersonnelQueueList();
+          }
         }
       } catch (_) {}
     }
@@ -1927,8 +1934,11 @@ async function pollLiveUpdates() {
     } else if (role === 'personnel' || role === 'doctor') {
       renderPersonnelCounters();
       renderDoctorNurseDispatchPanel();
-      if (state.personnelSubTab === 'queue' && !isPersonnelQueueBusy()) {
-        renderPersonnelQueueList();
+      if (state.personnelSubTab === 'queue') {
+        updateOpenTriageDropdowns(state.nurses);
+        if (!isPersonnelQueueBusy()) {
+          renderPersonnelQueueList();
+        }
       } else if (state.personnelSubTab === 'certificates' && !isPersonnelQueueBusy()) {
         renderPersonnelCertificatesList();
       } else if (annChanged && state.personnelSubTab === 'announcements') {
@@ -1961,13 +1971,23 @@ async function refreshData(renderAll = true) {
   if (!state.currentUser) return;
 
   try {
-    const [reqRes, notifRes, annRes, certRes] = await Promise.all([
+    const role = state.currentUser.role;
+    const baseFetches = [
       fetch(`${API_BASE}/requests`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
       fetch(`${API_BASE}/notifications`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
       fetch(`${API_BASE}/announcements`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
       fetch(`${API_BASE}/certificates`, { headers: { 'Authorization': `Bearer ${state.token}` } })
-    ]);
+    ];
+    if (role === 'doctor' || role === 'admin') {
+      baseFetches.push(fetch(`${API_BASE}/nurses`, { headers: { 'Authorization': `Bearer ${state.token}` } }));
+    }
+    const [reqRes, notifRes, annRes, certRes, nursesRes] = await Promise.all(baseFetches);
 
+    if (nursesRes && nursesRes.ok) {
+      state.nurses = await nursesRes.json();
+      trackChangedNurses(state.nurses);
+      state._lastNursesSig = JSON.stringify(state.nurses);
+    }
     if (reqRes.ok) {
       state.requests = await reqRes.json();
       trackChangedRequests(state.requests);
@@ -1983,24 +2003,15 @@ async function refreshData(renderAll = true) {
     }
     if (certRes.ok) state.certificates = await certRes.json();
 
-    if (state.currentUser.role === 'admin' || state.currentUser.role === 'personnel' || state.currentUser.role === 'doctor') {
-      const fetches = [
+    if (role === 'admin' || role === 'personnel' || role === 'doctor') {
+      const [statsRes, clinRes] = await Promise.all([
         fetch(`${API_BASE}/admin/stats`, { headers: { 'Authorization': `Bearer ${state.token}` } }),
         fetch(`${API_BASE}/clinical-records`, { headers: { 'Authorization': `Bearer ${state.token}` } })
-      ];
-      if (state.currentUser.role === 'doctor' || state.currentUser.role === 'admin') {
-        fetches.push(fetch(`${API_BASE}/nurses`, { headers: { 'Authorization': `Bearer ${state.token}` } }));
-      }
-      const [statsRes, clinRes, nursesRes] = await Promise.all(fetches);
+      ]);
       if (statsRes && statsRes.ok) state.stats = await statsRes.json();
       if (clinRes && clinRes.ok) {
         state.clinicalRecords = await clinRes.json();
         state._lastClinSig = JSON.stringify(state.clinicalRecords);
-      }
-      if (nursesRes && nursesRes.ok) {
-        state.nurses = await nursesRes.json();
-        trackChangedNurses(state.nurses);
-        state._lastNursesSig = JSON.stringify(state.nurses);
       }
     }
     updateNotificationsUI();
@@ -3482,6 +3493,166 @@ function buildCompactDispatchStepperHtml(req) {
   `;
 }
 
+function nurseActivityBadge(n) {
+  const nurse = n || {};
+  const eff = nurse.effectiveStatus || nurse.dutyStatus || 'on_duty';
+  const dState = nurse.dispatchState || eff;
+  const openCount = Number(nurse.activeAssignedCount || 0);
+  const dispatches = Array.isArray(nurse.activeDispatches) ? nurse.activeDispatches : [];
+  const enRouteDisp = dispatches.find(d => d.status === 'en_route') || dispatches[0] || null;
+  const inProgDisp = dispatches.find(d => d.status === 'in_progress') || dispatches[0] || null;
+  const dormEnRoute = enRouteDisp && enRouteDisp.boardingHouse ? ` to ${enRouteDisp.boardingHouse}` : '';
+  const dormInProg = inProgDisp && inProgDisp.boardingHouse ? ` (${inProgDisp.boardingHouse})` : '';
+
+  if (eff === 'off_duty' || dState === 'off_duty') {
+    const untilTxt = nurse.offDutyUntil ? ` until ${nurse.offDutyUntil}` : '';
+    const reasonTxt = nurse.availabilityReason ? ` (${nurse.availabilityReason})` : '';
+    return {
+      key: 'off_duty',
+      disabled: true,
+      isBusyDispatch: false,
+      busyStatusText: 'Off duty',
+      shortLabel: `⚪ Off duty${untilTxt}`,
+      panelLabel: `⚪ Off duty${untilTxt}${reasonTxt}`,
+      optionText: `${nurse.name || 'Nurse'} - Off duty${untilTxt}${reasonTxt} (${openCount} open)`,
+      cardCls: 'bg-slate-100 text-slate-600 border-slate-200',
+      tooltip: `${nurse.availabilityReason || 'Nurse is off duty'}${untilTxt}`,
+      openCount
+    };
+  }
+  if (dState === 'en_route' || Number(nurse.enRouteCount || 0) > 0) {
+    const label = `🔴 En Route${dormEnRoute}`;
+    return {
+      key: 'en_route',
+      disabled: false,
+      isBusyDispatch: true,
+      busyStatusText: `En Route${dormEnRoute}`,
+      shortLabel: label,
+      panelLabel: label,
+      optionText: `${nurse.name || 'Nurse'} - ${label} (${openCount} open)`,
+      cardCls: 'bg-rose-50 text-rose-950 border-rose-300',
+      tooltip: '',
+      openCount
+    };
+  }
+  if (dState === 'in_progress' || Number(nurse.inProgressCount || 0) > 0 || dState === 'dispatched' || eff === 'dispatched') {
+    const label = `🟠 On-site / In Progress${dormInProg}`;
+    return {
+      key: 'in_progress',
+      disabled: false,
+      isBusyDispatch: true,
+      busyStatusText: `On-site / In Progress${dormInProg}`,
+      shortLabel: label,
+      panelLabel: label,
+      optionText: `${nurse.name || 'Nurse'} - ${label} (${openCount} open)`,
+      cardCls: 'bg-amber-50 text-amber-950 border-amber-300',
+      tooltip: '',
+      openCount
+    };
+  }
+  if (dState === 'assigned_waiting' || Number(nurse.waitingCount || 0) > 0 || openCount > 0) {
+    const label = '🟡 Assigned (waiting)';
+    return {
+      key: 'assigned_waiting',
+      disabled: false,
+      isBusyDispatch: false,
+      busyStatusText: 'Has assigned requests waiting',
+      shortLabel: label,
+      panelLabel: '🟡 Has assigned requests waiting',
+      optionText: `${nurse.name || 'Nurse'} - ${label} (${openCount} open)`,
+      cardCls: 'bg-yellow-50 text-yellow-900 border-yellow-300',
+      tooltip: '',
+      openCount
+    };
+  }
+  return {
+    key: 'on_duty',
+    disabled: false,
+    isBusyDispatch: false,
+    busyStatusText: 'Available',
+    shortLabel: '🟢 Available',
+    panelLabel: '🟢 Available',
+    optionText: `${nurse.name || 'Nurse'} - 🟢 Available (${openCount} open)`,
+    cardCls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    tooltip: '',
+    openCount
+  };
+}
+
+function getAvailableNursesList() {
+  return (state.nurses && state.nurses.length > 0)
+    ? state.nurses
+    : [
+        { id: 'usr_nurse1', name: 'Nurse Sarah Alcantara, RN', licenseNumber: 'PRC RN-0982341', dispatchState: 'on_duty', effectiveStatus: 'on_duty', activeAssignedCount: 0 },
+        { id: 'usr_nurse2', name: 'Nurse Mark Villanueva, RN', licenseNumber: 'PRC RN-0994120', dispatchState: 'on_duty', effectiveStatus: 'on_duty', activeAssignedCount: 0 }
+      ];
+}
+
+function captureTriageDraftsFromDom() {
+  state._triageDrafts = state._triageDrafts || {};
+  document.querySelectorAll('#personnelQueueList select[id^="assignNurseSelect_"]').forEach(sel => {
+    const reqId = sel.id.replace('assignNurseSelect_', '');
+    state._triageDrafts[reqId] = state._triageDrafts[reqId] || {};
+    state._triageDrafts[reqId].nurseId = sel.value;
+  });
+  document.querySelectorAll('#personnelQueueList input[id^="assignNurseNotes_"]').forEach(inp => {
+    const reqId = inp.id.replace('assignNurseNotes_', '');
+    state._triageDrafts[reqId] = state._triageDrafts[reqId] || {};
+    state._triageDrafts[reqId].notes = inp.value;
+  });
+}
+
+function restoreTriageDraftsToDom() {
+  const drafts = state._triageDrafts || {};
+  Object.keys(drafts).forEach(reqId => {
+    const d = drafts[reqId];
+    if (!d) return;
+    const sel = document.getElementById(`assignNurseSelect_${reqId}`);
+    if (sel && d.nurseId) {
+      const opt = Array.from(sel.options).find(o => o.value === d.nurseId && !o.disabled);
+      if (opt) sel.value = d.nurseId;
+    }
+    const inp = document.getElementById(`assignNurseNotes_${reqId}`);
+    if (inp && typeof d.notes === 'string') {
+      inp.value = d.notes;
+    }
+  });
+}
+
+function updateOpenTriageDropdowns(nurses) {
+  const list = Array.isArray(nurses) && nurses.length > 0 ? nurses : getAvailableNursesList();
+  const selects = document.querySelectorAll('#personnelQueueList select[id^="assignNurseSelect_"]');
+  selects.forEach(sel => {
+    const reqId = sel.id.replace('assignNurseSelect_', '');
+    const draft = (state._triageDrafts && state._triageDrafts[reqId]) || {};
+    const prevValue = sel.value || draft.nurseId || '';
+    const byId = new Map(list.map(n => [String(n.id), n]));
+    const existingByVal = new Map(Array.from(sel.options).map(o => [String(o.value), o]));
+
+    if (existingByVal.size === byId.size && list.every(n => existingByVal.has(String(n.id)))) {
+      list.forEach(n => {
+        const opt = existingByVal.get(String(n.id));
+        const badge = nurseActivityBadge(n);
+        if (opt.textContent !== badge.optionText) opt.textContent = badge.optionText;
+        opt.disabled = badge.disabled;
+        if (badge.tooltip) opt.setAttribute('title', badge.tooltip);
+        else opt.removeAttribute('title');
+      });
+    } else {
+      sel.innerHTML = list.map(n => {
+        const badge = nurseActivityBadge(n);
+        const disabledAttr = badge.disabled ? 'disabled' : '';
+        const titleAttr = badge.tooltip ? `title="${escHtml(badge.tooltip)}"` : '';
+        return `<option value="${escHtml(n.id)}" ${disabledAttr} ${titleAttr}>${escHtml(badge.optionText)}</option>`;
+      }).join('');
+    }
+
+    if (prevValue && Array.from(sel.options).some(o => o.value === prevValue)) {
+      sel.value = prevValue;
+    }
+  });
+}
+
 function renderDoctorNurseDispatchPanel() {
   const panel = document.getElementById('doctorNurseDispatchPanel');
   if (!panel) return;
@@ -3509,39 +3680,23 @@ function renderDoctorNurseDispatchPanel() {
           <span>Live Nurse Dispatch &amp; Availability</span>
         </div>
         <div class="flex items-center gap-1.5 text-[11px] font-bold">
-          ${enRouteTotal > 0 ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-full">🚑 ${enRouteTotal} En Route</span>` : ''}
-          ${inProgTotal > 0 ? `<span class="bg-blue-100 text-blue-900 border border-blue-300 px-2 py-0.5 rounded-full">🩺 ${inProgTotal} On-Site</span>` : ''}
+          ${enRouteTotal > 0 ? `<span class="bg-rose-100 text-rose-900 border border-rose-300 px-2 py-0.5 rounded-full">🔴 ${enRouteTotal} En Route</span>` : ''}
+          ${inProgTotal > 0 ? `<span class="bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-full">🟠 ${inProgTotal} On-Site</span>` : ''}
           <span class="text-[10px] text-slate-400 font-normal">Auto-updates every 5s</span>
         </div>
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
         ${nurses.map(n => {
-          const dState = n.dispatchState || n.effectiveStatus || 'on_duty';
+          const badge = nurseActivityBadge(n);
           const isFlash = Boolean(state._flashingNurseIds && state._flashingNurseIds[n.id] > now);
-          const firstDisp = Array.isArray(n.activeDispatches) && n.activeDispatches.length > 0 ? n.activeDispatches[0] : null;
-          let badgeCls = 'bg-emerald-50 text-emerald-800 border-emerald-200';
-          let statusLabel = '🟢 On Duty';
-          if (dState === 'en_route') {
-            badgeCls = 'bg-amber-50 text-amber-950 border-amber-300';
-            statusLabel = `🟡 En Route${firstDisp && firstDisp.boardingHouse ? ` → ${firstDisp.boardingHouse}` : ''}`;
-          } else if (dState === 'in_progress') {
-            badgeCls = 'bg-blue-50 text-blue-900 border-blue-300';
-            statusLabel = `🔵 In Progress${firstDisp && firstDisp.boardingHouse ? ` (${firstDisp.boardingHouse})` : ''}`;
-          } else if (dState === 'dispatched') {
-            badgeCls = 'bg-amber-50 text-amber-900 border-amber-200';
-            statusLabel = '🟡 On-Site';
-          } else if (dState === 'off_duty') {
-            badgeCls = 'bg-slate-100 text-slate-600 border-slate-200';
-            statusLabel = `⚪ Off Duty${n.offDutyUntil ? ` (${n.offDutyUntil})` : ''}`;
-          }
           return `
-            <div class="p-2.5 rounded-xl border ${badgeCls} ${isFlash ? 'vc-row-flash' : ''} flex items-center justify-between gap-2 text-xs">
+            <div class="p-2.5 rounded-xl border ${badge.cardCls} ${isFlash ? 'vc-row-flash' : ''} flex items-center justify-between gap-2 text-xs">
               <div class="min-w-0">
                 <div class="font-bold text-slate-900 truncate">${escHtml(n.name)}</div>
-                <div class="text-[11px] font-semibold truncate">${escHtml(statusLabel)}</div>
+                <div class="text-[11px] font-semibold truncate">${escHtml(badge.panelLabel)}</div>
               </div>
               <span class="px-2 py-0.5 rounded-lg bg-white/80 border border-slate-200/80 text-[10px] font-mono font-bold text-slate-700 flex-shrink-0">
-                ${Number(n.activeAssignedCount || 0)} open
+                ${badge.openCount} open
               </span>
             </div>
           `;
@@ -3589,6 +3744,7 @@ function searchQueue(q) {
 }
 
 function renderPersonnelQueueList() {
+  captureTriageDraftsFromDom();
   const container = document.getElementById('personnelQueueList');
   if (!container) return;
 
@@ -3633,12 +3789,7 @@ function renderPersonnelQueueList() {
     </div>
   ` : '';
 
-  const availableNurses = (state.nurses && state.nurses.length > 0)
-    ? state.nurses
-    : [
-        { id: 'usr_nurse1', name: 'Nurse Sarah Alcantara, RN', licenseNumber: 'PRC RN-0982341' },
-        { id: 'usr_nurse2', name: 'Nurse Mark Villanueva, RN', licenseNumber: 'PRC RN-0994120' }
-      ];
+  const availableNurses = getAvailableNursesList();
 
   container.innerHTML = reassignBanner + list.map(req => {
     const isUrgent = req.urgency === 'severe';
@@ -3678,20 +3829,25 @@ function renderPersonnelQueueList() {
 
     if (isDoctor) {
       if (req.status === 'pending' || req.needsReassignment) {
+        const draft = (state._triageDrafts && state._triageDrafts[req.id]) || {};
+        const firstEnabled = availableNurses.find(n => !nurseActivityBadge(n).disabled);
+        const preferredId = draft.nurseId || (firstEnabled ? firstEnabled.id : '');
         const nurseOpts = availableNurses.map(n => {
-          const eff = n.effectiveStatus || n.dutyStatus || 'on_duty';
-          const badge = eff === 'off_duty'
-            ? `⚪ Off duty${n.offDutyUntil ? ` until ${n.offDutyUntil}` : ''}`
-            : (eff === 'dispatched' ? '🟡 On-site' : '🟢 On duty');
-          const countTxt = `${n.activeAssignedCount || 0} open`;
-          const disabledAttr = eff === 'off_duty' ? 'disabled' : '';
-          const titleAttr = eff === 'off_duty' ? `title="${escHtml(n.availabilityReason || 'Nurse is off duty')}"` : '';
-          return `<option value="${escHtml(n.id)}" ${disabledAttr} ${titleAttr}>${escHtml(badge)} — ${escHtml(n.name)} (${escHtml(countTxt)})</option>`;
+          const badge = nurseActivityBadge(n);
+          const disabledAttr = badge.disabled ? 'disabled' : '';
+          const titleAttr = badge.tooltip ? `title="${escHtml(badge.tooltip)}"` : '';
+          const selectedAttr = (preferredId && String(n.id) === String(preferredId) && !badge.disabled) ? 'selected' : '';
+          return `<option value="${escHtml(n.id)}" ${disabledAttr} ${selectedAttr} ${titleAttr}>${escHtml(badge.optionText)}</option>`;
         }).join('');
         const fnName = req.needsReassignment ? 'reassignRequestToNurse' : 'assignRequestToNurse';
         const btnLabel = req.needsReassignment ? 'Reassign Nurse' : 'Assign to Campus Nurse';
+        const prevAssignedNurse = req.assignedTo ? availableNurses.find(n => n.id === req.assignedTo.id) : null;
+        const reassignStatusHtml = req.needsReassignment && prevAssignedNurse
+          ? `<div class="w-full text-[11px] font-semibold text-amber-900">Current assignee: ${escHtml(prevAssignedNurse.name)} • ${escHtml(nurseActivityBadge(prevAssignedNurse).panelLabel)}</div>`
+          : '';
         actionControlsHtml = `
           <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full min-w-0">
+            ${reassignStatusHtml}
             <select id="assignNurseSelect_${escHtml(req.id)}" class="w-full sm:w-auto sm:max-w-xs min-w-0 px-2.5 py-2 sm:py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold text-slate-800 truncate">
               ${nurseOpts}
             </select>
@@ -3840,68 +3996,81 @@ function renderPersonnelQueueList() {
     `;
   }).join('');
 
+  restoreTriageDraftsToDom();
   if (window.lucide) window.lucide.createIcons();
 }
 
-async function assignRequestToNurse(requestId, allowBusy = false) {
+async function submitDoctorTriageAssignment(requestId, isReassign = false, allowBusy = false) {
   const selectEl = document.getElementById(`assignNurseSelect_${requestId}`);
   const notesEl = document.getElementById(`assignNurseNotes_${requestId}`);
-  const nurseId = selectEl ? selectEl.value : 'usr_nurse1';
+  const nurses = getAvailableNursesList();
+  const nurseId = selectEl && selectEl.value ? selectEl.value : (nurses[0] ? nurses[0].id : 'usr_nurse1');
   const notes = notesEl ? notesEl.value.trim() : '';
 
+  const selectedNurse = nurses.find(n => String(n.id) === String(nurseId));
+  if (selectedNurse) {
+    const badge = nurseActivityBadge(selectedNurse);
+    if (badge.key === 'off_duty') {
+      showToast(badge.tooltip || `${selectedNurse.name} is currently off duty and cannot be assigned.`, 'error');
+      return;
+    }
+    if (!allowBusy && badge.isBusyDispatch) {
+      openConfirmActionModal(
+        isReassign ? 'Confirm Busy Nurse Reassignment' : 'Confirm Busy Nurse Assignment',
+        `${selectedNurse.name} is currently ${badge.busyStatusText} for another request. Assign this request anyway?`,
+        () => submitDoctorTriageAssignment(requestId, isReassign, true)
+      );
+      return;
+    }
+  }
+
+  const endpoint = isReassign
+    ? `${API_BASE}/requests/${requestId}/reassign`
+    : `${API_BASE}/requests/${requestId}/assign`;
+
   try {
-    const res = await fetch(`${API_BASE}/requests/${requestId}/assign`, {
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${state.token}` },
       body: JSON.stringify({ nurseId, notes, allowBusy })
     });
     const data = await res.json();
     if (res.status === 409 && data.requiresConfirmBusy && !allowBusy) {
-      if (window.confirm(`${data.error}\n\nProceed with assignment anyway?`)) {
-        return assignRequestToNurse(requestId, true);
-      }
+      openConfirmActionModal(
+        isReassign ? 'Confirm Busy Nurse Reassignment' : 'Confirm Busy Nurse Assignment',
+        `${data.error || 'Selected nurse is currently busy.'} Assign this request anyway?`,
+        () => submitDoctorTriageAssignment(requestId, isReassign, true)
+      );
       return;
     }
     if (!res.ok) {
-      showToast(data.error || 'Failed to assign request to nurse', 'error');
+      showToast(data.error || (isReassign ? 'Failed to reassign request' : 'Failed to assign request to nurse'), 'error');
       return;
     }
-    showToast(`Assigned request ${requestId} to ${data.assignedTo ? data.assignedTo.name : 'Campus Nurse'}!`, 'success');
+    if (state._triageDrafts) delete state._triageDrafts[requestId];
+    if (Array.isArray(data.nurses)) {
+      state.nurses = data.nurses;
+      trackChangedNurses(state.nurses);
+      state._lastNursesSig = JSON.stringify(state.nurses);
+    }
+    const targetName = (data.assignedTo && data.assignedTo.name) || (selectedNurse && selectedNurse.name) || 'Campus Nurse';
+    showToast(
+      isReassign ? (data.message || `Request ${requestId} reassigned to ${targetName}!`) : `Assigned request ${requestId} to ${targetName}!`,
+      'success'
+    );
     await refreshData(true);
   } catch (err) {
-    console.error('Assign to nurse error:', err);
-    showToast('Failed to assign request to nurse.', 'error');
+    console.error(isReassign ? 'Reassign nurse error:' : 'Assign to nurse error:', err);
+    showToast(isReassign ? 'Failed to reassign request.' : 'Failed to assign request to nurse.', 'error');
   }
 }
 
-async function reassignRequestToNurse(requestId, allowBusy = false) {
-  const selectEl = document.getElementById(`assignNurseSelect_${requestId}`);
-  const notesEl = document.getElementById(`assignNurseNotes_${requestId}`);
-  const nurseId = selectEl ? selectEl.value : 'usr_nurse1';
-  const notes = notesEl ? notesEl.value.trim() : '';
+async function assignRequestToNurse(requestId, allowBusy = false) {
+  return submitDoctorTriageAssignment(requestId, false, allowBusy);
+}
 
-  try {
-    const res = await fetch(`${API_BASE}/requests/${requestId}/reassign`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${state.token}` },
-      body: JSON.stringify({ nurseId, notes, allowBusy })
-    });
-    const data = await res.json();
-    if (res.status === 409 && data.requiresConfirmBusy && !allowBusy) {
-      if (window.confirm(`${data.error}\n\nProceed with reassignment anyway?`)) {
-        return reassignRequestToNurse(requestId, true);
-      }
-      return;
-    }
-    if (!res.ok) {
-      showToast(data.error || 'Failed to reassign request', 'error');
-      return;
-    }
-    showToast(data.message || 'Request reassigned!', 'success');
-    await refreshData(true);
-  } catch (err) {
-    showToast('Failed to reassign request.', 'error');
-  }
+async function reassignRequestToNurse(requestId, allowBusy = false) {
+  return submitDoctorTriageAssignment(requestId, true, allowBusy);
 }
 
 async function updateRequestStatus(requestId, status, notes = '', assignToSelf = false) {

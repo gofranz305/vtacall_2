@@ -2399,4 +2399,147 @@ test.describe('Behavioral HTTP Security & Workflow Integration Tests', () => {
     const nurseSync = await (await fetch(`${baseUrl}/api/live-sync`, { headers: { Cookie: nurse.cookie } })).json();
     assert.ok(!nurseSync.requests.some(r => r.status === 'pending'), 'Nurse live-sync must never expose pending triage requests');
   });
+
+  test('67. Triage dropdowns & dispatch panel share nurseActivityBadge with priority states, live option updates preserve drafts, busy prompt uses in-page modal, and multi-student En Route flow stays accurate', async () => {
+    const createClinicalRouter = require('../lib/routes/clinical');
+    const latestApp = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+
+    // 1. Direct unit test of buildNurseAvailabilityList priority & privacy
+    const clinicalRouter = createClinicalRouter({ verifyLimiter: (req, res, next) => next() });
+    assert.equal(typeof clinicalRouter.buildNurseAvailabilityList, 'function');
+
+    const mockDb = {
+      users: [
+        { id: 'n_enroute', name: 'Nurse One', role: 'personnel', status: 'active', settings: { dutyStatus: 'on_duty' } },
+        { id: 'n_inprog', name: 'Nurse Two', role: 'personnel', status: 'active', settings: { dutyStatus: 'on_duty' } },
+        { id: 'n_wait', name: 'Nurse Three', role: 'personnel', status: 'active', settings: { dutyStatus: 'on_duty' } },
+        { id: 'n_off', name: 'Nurse Four', role: 'personnel', status: 'active', settings: { dutyStatus: 'off_duty' } }
+      ],
+      requests: [
+        { id: 'R1', status: 'en_route', boardingHouse: 'Villa Rosa', studentName: 'Hidden Student A', assignedTo: { id: 'n_enroute' } },
+        { id: 'R2', status: 'assigned', boardingHouse: 'Sunny Dorm', studentName: 'Hidden Student B', assignedTo: { id: 'n_enroute' } },
+        { id: 'R3', status: 'in_progress', boardingHouse: 'Green Haven', studentName: 'Hidden Student C', assignedTo: { id: 'n_inprog' } },
+        { id: 'R4', status: 'assigned', boardingHouse: 'Blue Roof', studentName: 'Hidden Student D', assignedTo: { id: 'n_wait' } },
+        { id: 'R5', status: 'en_route', boardingHouse: 'Oak Dorm', studentName: 'Hidden Student E', assignedTo: { id: 'n_off' } }
+      ]
+    };
+    const built = clinicalRouter.buildNurseAvailabilityList(mockDb);
+    const b1 = built.find(n => n.id === 'n_enroute');
+    const b2 = built.find(n => n.id === 'n_inprog');
+    const b3 = built.find(n => n.id === 'n_wait');
+    const b4 = built.find(n => n.id === 'n_off');
+
+    assert.equal(b1.dispatchState, 'en_route');
+    assert.equal(b1.activeAssignedCount, 2);
+    assert.equal(b1.activeDispatches[0].boardingHouse, 'Villa Rosa');
+    assert.equal(b1.activeDispatches[0].studentName, undefined, 'Nurse dispatch objects must not include student names');
+    assert.equal(b2.dispatchState, 'in_progress');
+    assert.equal(b3.dispatchState, 'assigned_waiting');
+    assert.equal(b4.dispatchState, 'off_duty');
+
+    // 2. Frontend shared helper & in-page confirmation checks
+    assert.ok(latestApp.includes('function nurseActivityBadge('), 'Shared nurseActivityBadge(n) helper must exist');
+    assert.ok(latestApp.includes('function updateOpenTriageDropdowns('), 'updateOpenTriageDropdowns must refresh open selects live');
+    assert.ok(latestApp.includes('function captureTriageDraftsFromDom('), 'Triage draft preservation must exist');
+    assert.match(latestApp, /renderDoctorNurseDispatchPanel[\s\S]*nurseActivityBadge\(/);
+    assert.match(latestApp, /renderPersonnelQueueList[\s\S]*nurseActivityBadge\(/);
+    assert.match(latestApp, /updateOpenTriageDropdowns[\s\S]*nurseActivityBadge\(/);
+    const triageStart = latestApp.indexOf('async function submitDoctorTriageAssignment(');
+    const triageEnd = latestApp.indexOf('async function updateRequestStatus(');
+    const triageBlock = latestApp.slice(triageStart, triageEnd);
+    assert.ok(triageBlock.includes('Assign this request anyway?'), 'Busy nurse confirmation prompt text must exist');
+    assert.ok(triageBlock.includes('openConfirmActionModal('), 'Triage assignment must use in-page openConfirmActionModal');
+    assert.ok(!triageBlock.includes('window.confirm(') && !triageBlock.includes('alert('), 'Triage assignment must not use window.confirm or alert');
+
+    // 3. Live HTTP scenario: Student A assigned to Nurse Sarah -> En Route -> Student B new request arrives while Nurse Sarah stays En Route
+    const studentA = await loginAs('franz.go@ustp.edu.ph', 'password123');
+    const studentB = await loginAs('jelly.maniscan@ustp.edu.ph', 'password123');
+    const nurse = await loginAs('nurse.sarah@ustp.edu.ph', 'password123');
+    const doctor = await loginAs('dr.santos@ustp.edu.ph', 'password123');
+    assert.equal(studentA.res.status, 200);
+    assert.equal(studentB.res.status, 200);
+    assert.equal(nurse.res.status, 200);
+    assert.equal(doctor.res.status, 200);
+
+    await fetch(`${baseUrl}/api/users/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      body: JSON.stringify({ settings: { dutyStatus: 'on_duty' } })
+    });
+
+    const reqARes = await fetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: studentA.cookie, 'X-CSRF-Token': studentA.csrfToken },
+      body: JSON.stringify({ symptoms: ['Headache'], urgency: 'moderate', boardingHouse: 'Villa Rosa Dormitory' })
+    });
+    assert.equal(reqARes.status, 201);
+    const reqA = await reqARes.json();
+
+    const assignARes = await fetch(`${baseUrl}/api/requests/${reqA.id}/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
+      body: JSON.stringify({ nurseId: nurse.data.user.id })
+    });
+    assert.equal(assignARes.status, 200);
+    const assignABody = await assignARes.json();
+    assert.ok(assignABody.nurseActivity && assignABody.nurseActivity.id === nurse.data.user.id, 'assign must return live nurseActivity');
+
+    const enRouteRes = await fetch(`${baseUrl}/api/requests/${reqA.id}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      body: JSON.stringify({ status: 'en_route', notes: 'On the way' })
+    });
+    assert.equal(enRouteRes.status, 200);
+
+    // Student B submits a new request while Nurse Sarah is En Route
+    const reqBRes = await fetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: studentB.cookie, 'X-CSRF-Token': studentB.csrfToken },
+      body: JSON.stringify({ symptoms: ['Fever'], urgency: 'mild', boardingHouse: 'Sunset Boarding House' })
+    });
+    assert.equal(reqBRes.status, 201);
+    const reqB = await reqBRes.json();
+
+    const docSync = await (await fetch(`${baseUrl}/api/live-sync`, { headers: { Cookie: doctor.cookie } })).json();
+    assert.ok(docSync.requests.some(r => r.id === reqB.id && r.status === 'pending'), 'Student B request must appear in Doctor pending queue');
+    const sarahLive = docSync.nurses.find(n => n.id === nurse.data.user.id);
+    assert.equal(sarahLive.dispatchState, 'en_route');
+    assert.ok(sarahLive.activeDispatches.some(d => d.id === reqA.id && d.boardingHouse === 'Villa Rosa Dormitory'));
+
+    // Doctor can still assign Student B to busy Nurse Sarah when confirmed
+    const assignBRes = await fetch(`${baseUrl}/api/requests/${reqB.id}/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
+      body: JSON.stringify({ nurseId: nurse.data.user.id, allowBusy: true })
+    });
+    assert.equal(assignBRes.status, 200);
+    const assignBBody = await assignBRes.json();
+    assert.equal(assignBBody.nurseActivity.dispatchState, 'en_route');
+
+    // Off-duty nurse still rejected with 409
+    await fetch(`${baseUrl}/api/users/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      body: JSON.stringify({ settings: { dutyStatus: 'off_duty' } })
+    });
+    const reqCRes = await fetch(`${baseUrl}/api/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: studentB.cookie, 'X-CSRF-Token': studentB.csrfToken },
+      body: JSON.stringify({ symptoms: ['Cough'], urgency: 'mild', boardingHouse: 'Sunset Boarding House' })
+    });
+    const reqC = await reqCRes.json();
+    const offAssign = await fetch(`${baseUrl}/api/requests/${reqC.id}/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: doctor.cookie, 'X-CSRF-Token': doctor.csrfToken },
+      body: JSON.stringify({ nurseId: nurse.data.user.id, allowBusy: true })
+    });
+    assert.equal(offAssign.status, 409);
+
+    // Restore Sarah on_duty cleanly
+    await fetch(`${baseUrl}/api/users/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: nurse.cookie, 'X-CSRF-Token': nurse.csrfToken },
+      body: JSON.stringify({ settings: { dutyStatus: 'on_duty' } })
+    });
+  });
 });
